@@ -27,11 +27,19 @@ module core (
   output logic [31:0] retire_mem_data
 );
 
+  // RV32I opcodes
+  localparam logic [6:0] OP_ALU_R = 7'b0110011;
+  localparam logic [6:0] OP_ALU_I = 7'b0010011;
+  localparam logic [6:0] OP_LUI   = 7'b0110111;
+  localparam logic [6:0] OP_AUIPC = 7'b0010111;
+
+  typedef enum logic [3:0] {
+    ALU_ADD, ALU_SUB, ALU_AND, ALU_OR, ALU_XOR,
+    ALU_SLT, ALU_SLTU, ALU_SLL, ALU_SRL, ALU_SRA
+  } alu_op_e;
+
 
   /* IF stage */
-
-  // fetch_pc drives M10K address; imem_rdata holds the result
-  // one cycle later. if_pc tracks which PC that belongs to
 
   logic [31:0] fetch_pc;
 
@@ -47,11 +55,6 @@ module core (
 
 
   /* IF/ID boundary */
-
-  // M10K's internal register acts as the pipeline register for the
-  // instruction. if_pc is the matching PC, delayed one cycle from
-  // fetch_pc. if_valid is 0 for the one-cycle bubble after reset
-  // (M10K hasn't output anything yet)
 
   logic if_valid;
   logic [31:0] if_pc;
@@ -69,26 +72,120 @@ module core (
   end
 
 
-  /* ID/EX register */
+  /* ID stage: decode + register read */
 
-  // ID stage is combinational: decode and register read happen between
-  // imem_rdata and this register
+  // instruction fields
+  logic [6:0] id_opcode;
+  logic [4:0] id_rd_addr;
+  logic [4:0] id_rs1_addr;
+  logic [4:0] id_rs2_addr;
+  logic [2:0] id_funct3;
+  logic [6:0] id_funct7;
+
+  assign id_opcode = imem_rdata[6:0];
+  assign id_rd_addr = imem_rdata[11:7];
+  assign id_rs1_addr = imem_rdata[19:15];
+  assign id_rs2_addr = imem_rdata[24:20];
+  assign id_funct3 = imem_rdata[14:12];
+  assign id_funct7 = imem_rdata[31:25];
+
+  // immediate generation
+  logic [31:0] id_imm;
+
+  always_comb begin
+    case (id_opcode)
+      OP_ALU_I: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
+      OP_LUI, OP_AUIPC: id_imm = {imem_rdata[31:12], 12'd0};
+      default: id_imm = 32'd0;
+    endcase
+  end
+
+  // ALU operation
+  alu_op_e id_alu_op;
+
+  always_comb begin
+    case (id_funct3)
+      3'b000: id_alu_op = (id_opcode == OP_ALU_R && id_funct7[5]) ? ALU_SUB : ALU_ADD;
+      3'b001: id_alu_op = ALU_SLL;
+      3'b010: id_alu_op = ALU_SLT;
+      3'b011: id_alu_op = ALU_SLTU;
+      3'b100: id_alu_op = ALU_XOR;
+      3'b101: id_alu_op = (id_funct7[5]) ? ALU_SRA : ALU_SRL;
+      3'b110: id_alu_op = ALU_OR;
+      3'b111: id_alu_op = ALU_AND;
+      default: id_alu_op = ALU_ADD;
+    endcase
+
+    // LUI and AUIPC just add (src1 + imm)
+    if (id_opcode == OP_LUI || id_opcode == OP_AUIPC)
+      id_alu_op = ALU_ADD;
+  end
+
+  // control signals
+  logic id_use_imm;
+  logic id_use_pc;
+  logic id_rd_we;
+
+  assign id_use_imm = (id_opcode != OP_ALU_R);
+  assign id_use_pc = (id_opcode == OP_AUIPC);
+  assign id_rd_we = if_valid && (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
+                                 id_opcode == OP_LUI || id_opcode == OP_AUIPC);
+
+  // register file
+  logic [31:0] id_rs1_data, id_rs2_data;
+
+  // LUI has no rs1 field; force x0 so regfile returns 0
+  logic [4:0] rf_rs1_addr;
+  assign rf_rs1_addr = (id_opcode == OP_LUI) ? 5'd0 : id_rs1_addr;
+
+  regfile u_regfile (
+    .clk(clk),
+    .rs1_addr(rf_rs1_addr),
+    .rs2_addr(id_rs2_addr),
+    .rs1_data(id_rs1_data),
+    .rs2_data(id_rs2_data),
+    .we(wb_rd_we),
+    .rd_addr(wb_rd_addr),
+    .rd_data(wb_rd_data)
+  );
+
+
+  /* ID/EX register */
 
   logic ex_valid;
   logic [31:0] ex_pc;
   logic [31:0] ex_insn;
+  logic [4:0] ex_rs1_addr;
+  logic [4:0] ex_rs2_addr;
+  logic [31:0] ex_rs1_data;
+  logic [31:0] ex_rs2_data;
+  logic [31:0] ex_imm;
+  alu_op_e ex_alu_op;
+  logic ex_use_imm;
+  logic ex_use_pc;
+  logic [4:0] ex_rd_addr;
+  logic ex_rd_we;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ex_valid <= 1'b0;
-      ex_pc <= 32'd0;
-      ex_insn <= 32'd0;
+      ex_rd_we <= 1'b0;
     end
 
     else begin
       ex_valid <= if_valid;
       ex_pc <= if_pc;
       ex_insn <= imem_rdata;
+      ex_rs1_addr <= rf_rs1_addr;
+      ex_rs2_addr <= id_rs2_addr;
+      ex_rs1_data <= id_rs1_data;
+      ex_rs2_data <= id_rs2_data;
+      ex_imm <= id_imm;
+      ex_alu_op <= id_alu_op;
+      ex_use_imm <= id_use_imm;
+      ex_use_pc <= id_use_pc;
+      ex_rd_addr <= id_rd_addr;
+      ex_rd_we <= id_rd_we;
     end
   end
 
@@ -98,18 +195,21 @@ module core (
   logic mem_valid;
   logic [31:0] mem_pc;
   logic [31:0] mem_insn;
+  logic [4:0] mem_rd_addr;
+  logic mem_rd_we;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       mem_valid <= 1'b0;
-      mem_pc <= 32'd0;
-      mem_insn <= 32'd0;
+      mem_rd_we <= 1'b0;
     end
 
     else begin
       mem_valid <= ex_valid;
       mem_pc <= ex_pc;
       mem_insn <= ex_insn;
+      mem_rd_addr <= ex_rd_addr;
+      mem_rd_we <= ex_rd_we;
     end
   end
 
@@ -119,18 +219,23 @@ module core (
   logic wb_valid;
   logic [31:0] wb_pc;
   logic [31:0] wb_insn;
+  logic [4:0] wb_rd_addr;
+  logic wb_rd_we;
+  logic [31:0] wb_rd_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       wb_valid <= 1'b0;
-      wb_pc <= 32'd0;
-      wb_insn <= 32'd0;
+      wb_rd_we <= 1'b0;
     end
 
     else begin
       wb_valid <= mem_valid;
       wb_pc <= mem_pc;
       wb_insn <= mem_insn;
+      wb_rd_addr <= mem_rd_addr;
+      wb_rd_we <= mem_rd_we;
+      wb_rd_data <= 32'd0;  // ALU result wired in next commit
     end
   end
 
@@ -140,8 +245,8 @@ module core (
   assign retire_valid = wb_valid;
   assign retire_pc = wb_pc;
   assign retire_insn = wb_insn;
-  assign retire_rd = 5'd0;
-  assign retire_rd_data = 32'd0;
+  assign retire_rd = wb_rd_we ? wb_rd_addr : 5'd0;
+  assign retire_rd_data = wb_rd_data;
   assign retire_mem_addr = 32'd0;
   assign retire_mem_data = 32'd0;
 
