@@ -32,6 +32,7 @@ module core (
   localparam logic [6:0] OP_ALU_I = 7'b0010011;
   localparam logic [6:0] OP_LUI = 7'b0110111;
   localparam logic [6:0] OP_AUIPC = 7'b0010111;
+  localparam logic [6:0] OP_LOAD = 7'b0000011;
   localparam logic [6:0] OP_STORE = 7'b0100011;
 
   typedef enum logic [3:0] {
@@ -44,13 +45,14 @@ module core (
 
   logic [31:0] fetch_pc;
 
-  assign imem_addr = fetch_pc;
+  // on stall, re-fetch the stalled instruction from if_pc
+  assign imem_addr = stall ? if_pc : fetch_pc;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)
       fetch_pc <= 32'h8000_0000;
 
-    else
+    else if (!stall)
       fetch_pc <= fetch_pc + 32'd4;
   end
 
@@ -66,7 +68,7 @@ module core (
       if_pc <= 32'd0;
     end
 
-    else begin
+    else if (!stall) begin
       if_valid <= 1'b1;
       if_pc <= fetch_pc;
     end
@@ -95,7 +97,7 @@ module core (
 
   always_comb begin
     case (id_opcode)
-      OP_ALU_I: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
+      OP_ALU_I, OP_LOAD: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
       OP_LUI, OP_AUIPC: id_imm = {imem_rdata[31:12], 12'd0};
       OP_STORE: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:25], imem_rdata[11:7]};
       default: id_imm = 32'd0;
@@ -119,7 +121,8 @@ module core (
     endcase
 
     // LUI, AUIPC, and stores just add (src1 + imm)
-    if (id_opcode == OP_LUI || id_opcode == OP_AUIPC || id_opcode == OP_STORE)
+    if (id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
+        id_opcode == OP_LOAD || id_opcode == OP_STORE)
       id_alu_op = ALU_ADD;
   end
 
@@ -128,13 +131,16 @@ module core (
   logic id_use_pc;
   logic id_rd_we;
 
+  logic id_load;
   logic id_store;
 
   assign id_use_imm = (id_opcode != OP_ALU_R);
   assign id_use_pc = (id_opcode == OP_AUIPC);
+  assign id_load = (id_opcode == OP_LOAD);
   assign id_store = (id_opcode == OP_STORE);
   assign id_rd_we = if_valid && (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
-                                 id_opcode == OP_LUI || id_opcode == OP_AUIPC);
+                                 id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
+                                 id_opcode == OP_LOAD);
 
   // register file
   logic [31:0] id_rs1_data, id_rs2_data;
@@ -153,6 +159,13 @@ module core (
     .rd_addr(wb_rd_addr),
     .rd_data(wb_rd_data)
   );
+
+
+  /* load-use stall: if EX has a load whose rd matches an ID source, stall 1 cycle */
+
+  logic stall;
+  assign stall = ex_load && ex_rd_addr != 5'd0 &&
+                 (ex_rd_addr == rf_rs1_addr || ex_rd_addr == id_rs2_addr);
 
 
   /* forwarding: EX and MEM results bypass regfile for RAW hazards */
@@ -193,12 +206,23 @@ module core (
   logic ex_use_pc;
   logic [4:0] ex_rd_addr;
   logic ex_rd_we;
+  logic ex_load;
   logic ex_store;
+  logic [2:0] ex_funct3;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_load <= 1'b0;
+      ex_store <= 1'b0;
+    end
+
+    else if (stall) begin
+      // insert bubble
+      ex_valid <= 1'b0;
+      ex_rd_we <= 1'b0;
+      ex_load <= 1'b0;
       ex_store <= 1'b0;
     end
 
@@ -216,7 +240,9 @@ module core (
       ex_use_pc <= id_use_pc;
       ex_rd_addr <= id_rd_addr;
       ex_rd_we <= id_rd_we;
+      ex_load <= id_load;
       ex_store <= id_store;
+      ex_funct3 <= id_funct3;
     end
   end
 
@@ -253,15 +279,18 @@ module core (
   logic [31:0] mem_insn;
   logic [4:0] mem_rd_addr;
   logic mem_rd_we;
-  logic [31:0] mem_rd_data;
+  logic [31:0] mem_alu_result;
+  logic mem_load;
   logic mem_store;
-  logic [31:0] mem_store_addr;
+  logic [2:0] mem_funct3;
+  logic [31:0] mem_addr;
   logic [31:0] mem_store_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       mem_valid <= 1'b0;
       mem_rd_we <= 1'b0;
+      mem_load <= 1'b0;
       mem_store <= 1'b0;
     end
 
@@ -271,17 +300,82 @@ module core (
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
       mem_rd_we <= ex_rd_we;
-      mem_rd_data <= ex_alu_result;
+      mem_alu_result <= ex_alu_result;
+      mem_load <= ex_load;
       mem_store <= ex_store;
-      mem_store_addr <= ex_alu_result;
+      mem_funct3 <= ex_funct3;
+      mem_addr <= ex_alu_result;
       mem_store_data <= ex_rs2_data;
     end
   end
 
-  // data memory write (SW only for now)
-  assign dmem_addr = mem_store_addr;
-  assign dmem_wdata = mem_store_data;
-  assign dmem_we = (mem_store) ? 4'b1111 : 4'b0000;
+  // data memory interface (loads and stores share the address)
+  assign dmem_addr = mem_addr;
+
+  // byte-enable for stores based on funct3 and address offset
+  always_comb begin
+    dmem_we = 4'b0000;
+    if (mem_store) begin
+      case (mem_funct3)
+        3'b000: dmem_we = 4'b0001 << mem_addr[1:0]; // SB
+        3'b001: dmem_we = 4'b0011 << mem_addr[1:0]; // SH
+        3'b010: dmem_we = 4'b1111; // SW
+        default: dmem_we = 4'b0000;
+      endcase
+    end
+  end
+
+  // store data shifted to correct byte lane
+  assign dmem_wdata = (mem_funct3 == 3'b000) ? {4{mem_store_data[7:0]}} :
+                      (mem_funct3 == 3'b001) ? {2{mem_store_data[15:0]}} :
+                      mem_store_data;
+
+  // load data: extract and sign/zero extend based on funct3 and byte offset
+  logic [31:0] mem_load_data;
+
+  always_comb begin
+    case (mem_funct3)
+      3'b000: begin // LB
+        case (mem_addr[1:0])
+          2'd0: mem_load_data = {{24{dmem_rdata[7]}}, dmem_rdata[7:0]};
+          2'd1: mem_load_data = {{24{dmem_rdata[15]}}, dmem_rdata[15:8]};
+          2'd2: mem_load_data = {{24{dmem_rdata[23]}}, dmem_rdata[23:16]};
+          2'd3: mem_load_data = {{24{dmem_rdata[31]}}, dmem_rdata[31:24]};
+        endcase
+      end
+
+      3'b001: begin // LH
+        case (mem_addr[1])
+          1'b0: mem_load_data = {{16{dmem_rdata[15]}}, dmem_rdata[15:0]};
+          1'b1: mem_load_data = {{16{dmem_rdata[31]}}, dmem_rdata[31:16]};
+        endcase
+      end
+
+      3'b010: mem_load_data = dmem_rdata; // LW
+
+      3'b100: begin // LBU
+        case (mem_addr[1:0])
+          2'd0: mem_load_data = {24'd0, dmem_rdata[7:0]};
+          2'd1: mem_load_data = {24'd0, dmem_rdata[15:8]};
+          2'd2: mem_load_data = {24'd0, dmem_rdata[23:16]};
+          2'd3: mem_load_data = {24'd0, dmem_rdata[31:24]};
+        endcase
+      end
+
+      3'b101: begin // LHU
+        case (mem_addr[1])
+          1'b0: mem_load_data = {16'd0, dmem_rdata[15:0]};
+          1'b1: mem_load_data = {16'd0, dmem_rdata[31:16]};
+        endcase
+      end
+
+      default: mem_load_data = dmem_rdata;
+    endcase
+  end
+
+  // rd_data: memory data for loads, ALU result otherwise
+  logic [31:0] mem_rd_data;
+  assign mem_rd_data = mem_load ? mem_load_data : mem_alu_result;
 
 
   /* MEM/WB register */
@@ -293,7 +387,7 @@ module core (
   logic wb_rd_we;
   logic [31:0] wb_rd_data;
   logic wb_store;
-  logic [31:0] wb_store_addr;
+  logic [31:0] wb_mem_addr;
   logic [31:0] wb_store_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -311,7 +405,7 @@ module core (
       wb_rd_we <= mem_rd_we;
       wb_rd_data <= mem_rd_data;
       wb_store <= mem_store;
-      wb_store_addr <= mem_store_addr;
+      wb_mem_addr <= mem_addr;
       wb_store_data <= mem_store_data;
     end
   end
@@ -324,7 +418,7 @@ module core (
   assign retire_insn = wb_insn;
   assign retire_rd = wb_rd_we ? wb_rd_addr : 5'd0;
   assign retire_rd_data = wb_rd_we ? wb_rd_data : 32'd0;
-  assign retire_mem_addr = wb_store ? wb_store_addr : 32'd0;
+  assign retire_mem_addr = wb_store ? wb_mem_addr : 32'd0;
   assign retire_mem_data = wb_store ? wb_store_data : 32'd0;
 
 endmodule

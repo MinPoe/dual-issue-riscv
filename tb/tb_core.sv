@@ -18,8 +18,10 @@ module tb_core;
   logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
   logic [3:0] dmem_we;
 
+  // combinational read so MEM stage gets data in the same cycle
+  assign dmem_rdata = dmem[dmem_addr[14:2]];
+
   always_ff @(posedge clk) begin
-    dmem_rdata <= dmem[dmem_addr[14:2]];
     if (dmem_we[0]) dmem[dmem_addr[14:2]][7:0] <= dmem_wdata[7:0];
     if (dmem_we[1]) dmem[dmem_addr[14:2]][15:8] <= dmem_wdata[15:8];
     if (dmem_we[2]) dmem[dmem_addr[14:2]][23:16] <= dmem_wdata[23:16];
