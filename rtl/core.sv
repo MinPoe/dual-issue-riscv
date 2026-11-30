@@ -190,6 +190,31 @@ module core (
   end
 
 
+  /* EX stage: ALU */
+
+  logic [31:0] ex_alu_a, ex_alu_b;
+  logic [31:0] ex_alu_result;
+
+  assign ex_alu_a = ex_use_pc ? ex_pc : ex_rs1_data;
+  assign ex_alu_b = ex_use_imm ? ex_imm : ex_rs2_data;
+
+  always_comb begin
+    case (ex_alu_op)
+      ALU_ADD:  ex_alu_result = ex_alu_a + ex_alu_b;
+      ALU_SUB:  ex_alu_result = ex_alu_a - ex_alu_b;
+      ALU_AND:  ex_alu_result = ex_alu_a & ex_alu_b;
+      ALU_OR:   ex_alu_result = ex_alu_a | ex_alu_b;
+      ALU_XOR:  ex_alu_result = ex_alu_a ^ ex_alu_b;
+      ALU_SLT:  ex_alu_result = {31'd0, $signed(ex_alu_a) < $signed(ex_alu_b)};
+      ALU_SLTU: ex_alu_result = {31'd0, ex_alu_a < ex_alu_b};
+      ALU_SLL:  ex_alu_result = ex_alu_a << ex_alu_b[4:0];
+      ALU_SRL:  ex_alu_result = ex_alu_a >> ex_alu_b[4:0];
+      ALU_SRA:  ex_alu_result = $unsigned($signed(ex_alu_a) >>> ex_alu_b[4:0]);
+      default:  ex_alu_result = 32'd0;
+    endcase
+  end
+
+
   /* EX/MEM register */
 
   logic mem_valid;
@@ -197,6 +222,7 @@ module core (
   logic [31:0] mem_insn;
   logic [4:0] mem_rd_addr;
   logic mem_rd_we;
+  logic [31:0] mem_rd_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -210,6 +236,7 @@ module core (
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
       mem_rd_we <= ex_rd_we;
+      mem_rd_data <= ex_alu_result;
     end
   end
 
@@ -235,7 +262,7 @@ module core (
       wb_insn <= mem_insn;
       wb_rd_addr <= mem_rd_addr;
       wb_rd_we <= mem_rd_we;
-      wb_rd_data <= 32'd0;  // ALU result wired in next commit
+      wb_rd_data <= mem_rd_data;
     end
   end
 
