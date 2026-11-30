@@ -30,8 +30,9 @@ module core (
   // RV32I opcodes
   localparam logic [6:0] OP_ALU_R = 7'b0110011;
   localparam logic [6:0] OP_ALU_I = 7'b0010011;
-  localparam logic [6:0] OP_LUI   = 7'b0110111;
+  localparam logic [6:0] OP_LUI = 7'b0110111;
   localparam logic [6:0] OP_AUIPC = 7'b0010111;
+  localparam logic [6:0] OP_STORE = 7'b0100011;
 
   typedef enum logic [3:0] {
     ALU_ADD, ALU_SUB, ALU_AND, ALU_OR, ALU_XOR,
@@ -96,6 +97,7 @@ module core (
     case (id_opcode)
       OP_ALU_I: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
       OP_LUI, OP_AUIPC: id_imm = {imem_rdata[31:12], 12'd0};
+      OP_STORE: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:25], imem_rdata[11:7]};
       default: id_imm = 32'd0;
     endcase
   end
@@ -116,8 +118,8 @@ module core (
       default: id_alu_op = ALU_ADD;
     endcase
 
-    // LUI and AUIPC just add (src1 + imm)
-    if (id_opcode == OP_LUI || id_opcode == OP_AUIPC)
+    // LUI, AUIPC, and stores just add (src1 + imm)
+    if (id_opcode == OP_LUI || id_opcode == OP_AUIPC || id_opcode == OP_STORE)
       id_alu_op = ALU_ADD;
   end
 
@@ -126,8 +128,11 @@ module core (
   logic id_use_pc;
   logic id_rd_we;
 
+  logic id_store;
+
   assign id_use_imm = (id_opcode != OP_ALU_R);
   assign id_use_pc = (id_opcode == OP_AUIPC);
+  assign id_store = (id_opcode == OP_STORE);
   assign id_rd_we = if_valid && (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
                                  id_opcode == OP_LUI || id_opcode == OP_AUIPC);
 
@@ -150,6 +155,29 @@ module core (
   );
 
 
+  /* forwarding: EX and MEM results bypass regfile for RAW hazards */
+  // WB→ID is handled by regfile write-through
+
+  logic [31:0] id_rs1_fwd, id_rs2_fwd;
+
+  always_comb begin
+    id_rs1_fwd = id_rs1_data;
+    id_rs2_fwd = id_rs2_data;
+
+    // MEM→ID (lower priority)
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = mem_rd_data;
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr)
+      id_rs2_fwd = mem_rd_data;
+
+    // EX→ID (higher priority, most recent)
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = ex_alu_result;
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
+      id_rs2_fwd = ex_alu_result;
+  end
+
+
   /* ID/EX register */
 
   logic ex_valid;
@@ -165,11 +193,13 @@ module core (
   logic ex_use_pc;
   logic [4:0] ex_rd_addr;
   logic ex_rd_we;
+  logic ex_store;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_store <= 1'b0;
     end
 
     else begin
@@ -178,14 +208,15 @@ module core (
       ex_insn <= imem_rdata;
       ex_rs1_addr <= rf_rs1_addr;
       ex_rs2_addr <= id_rs2_addr;
-      ex_rs1_data <= id_rs1_data;
-      ex_rs2_data <= id_rs2_data;
+      ex_rs1_data <= id_rs1_fwd;
+      ex_rs2_data <= id_rs2_fwd;
       ex_imm <= id_imm;
       ex_alu_op <= id_alu_op;
       ex_use_imm <= id_use_imm;
       ex_use_pc <= id_use_pc;
       ex_rd_addr <= id_rd_addr;
       ex_rd_we <= id_rd_we;
+      ex_store <= id_store;
     end
   end
 
@@ -200,17 +231,17 @@ module core (
 
   always_comb begin
     case (ex_alu_op)
-      ALU_ADD:  ex_alu_result = ex_alu_a + ex_alu_b;
-      ALU_SUB:  ex_alu_result = ex_alu_a - ex_alu_b;
-      ALU_AND:  ex_alu_result = ex_alu_a & ex_alu_b;
-      ALU_OR:   ex_alu_result = ex_alu_a | ex_alu_b;
-      ALU_XOR:  ex_alu_result = ex_alu_a ^ ex_alu_b;
-      ALU_SLT:  ex_alu_result = {31'd0, $signed(ex_alu_a) < $signed(ex_alu_b)};
+      ALU_ADD: ex_alu_result = ex_alu_a + ex_alu_b;
+      ALU_SUB: ex_alu_result = ex_alu_a - ex_alu_b;
+      ALU_AND: ex_alu_result = ex_alu_a & ex_alu_b;
+      ALU_OR: ex_alu_result = ex_alu_a | ex_alu_b;
+      ALU_XOR: ex_alu_result = ex_alu_a ^ ex_alu_b;
+      ALU_SLT: ex_alu_result = {31'd0, $signed(ex_alu_a) < $signed(ex_alu_b)};
       ALU_SLTU: ex_alu_result = {31'd0, ex_alu_a < ex_alu_b};
-      ALU_SLL:  ex_alu_result = ex_alu_a << ex_alu_b[4:0];
-      ALU_SRL:  ex_alu_result = ex_alu_a >> ex_alu_b[4:0];
-      ALU_SRA:  ex_alu_result = $unsigned($signed(ex_alu_a) >>> ex_alu_b[4:0]);
-      default:  ex_alu_result = 32'd0;
+      ALU_SLL: ex_alu_result = ex_alu_a << ex_alu_b[4:0];
+      ALU_SRL: ex_alu_result = ex_alu_a >> ex_alu_b[4:0];
+      ALU_SRA: ex_alu_result = $unsigned($signed(ex_alu_a) >>> ex_alu_b[4:0]);
+      default: ex_alu_result = 32'd0;
     endcase
   end
 
@@ -223,11 +254,15 @@ module core (
   logic [4:0] mem_rd_addr;
   logic mem_rd_we;
   logic [31:0] mem_rd_data;
+  logic mem_store;
+  logic [31:0] mem_store_addr;
+  logic [31:0] mem_store_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       mem_valid <= 1'b0;
       mem_rd_we <= 1'b0;
+      mem_store <= 1'b0;
     end
 
     else begin
@@ -237,8 +272,16 @@ module core (
       mem_rd_addr <= ex_rd_addr;
       mem_rd_we <= ex_rd_we;
       mem_rd_data <= ex_alu_result;
+      mem_store <= ex_store;
+      mem_store_addr <= ex_alu_result;
+      mem_store_data <= ex_rs2_data;
     end
   end
+
+  // data memory write (SW only for now)
+  assign dmem_addr = mem_store_addr;
+  assign dmem_wdata = mem_store_data;
+  assign dmem_we = (mem_store) ? 4'b1111 : 4'b0000;
 
 
   /* MEM/WB register */
@@ -249,11 +292,15 @@ module core (
   logic [4:0] wb_rd_addr;
   logic wb_rd_we;
   logic [31:0] wb_rd_data;
+  logic wb_store;
+  logic [31:0] wb_store_addr;
+  logic [31:0] wb_store_data;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       wb_valid <= 1'b0;
       wb_rd_we <= 1'b0;
+      wb_store <= 1'b0;
     end
 
     else begin
@@ -263,6 +310,9 @@ module core (
       wb_rd_addr <= mem_rd_addr;
       wb_rd_we <= mem_rd_we;
       wb_rd_data <= mem_rd_data;
+      wb_store <= mem_store;
+      wb_store_addr <= mem_store_addr;
+      wb_store_data <= mem_store_data;
     end
   end
 
@@ -273,15 +323,8 @@ module core (
   assign retire_pc = wb_pc;
   assign retire_insn = wb_insn;
   assign retire_rd = wb_rd_we ? wb_rd_addr : 5'd0;
-  assign retire_rd_data = wb_rd_data;
-  assign retire_mem_addr = 32'd0;
-  assign retire_mem_data = 32'd0;
-
-
-  /* unused for now */
-
-  assign dmem_addr = 32'd0;
-  assign dmem_wdata = 32'd0;
-  assign dmem_we = 4'd0;
+  assign retire_rd_data = wb_rd_we ? wb_rd_data : 32'd0;
+  assign retire_mem_addr = wb_store ? wb_store_addr : 32'd0;
+  assign retire_mem_data = wb_store ? wb_store_data : 32'd0;
 
 endmodule
