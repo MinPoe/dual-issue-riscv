@@ -464,6 +464,7 @@ module core (
   logic wb_store;
   logic [31:0] wb_mem_addr;
   logic [31:0] wb_store_data;
+  logic [2:0] wb_funct3;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -482,11 +483,18 @@ module core (
       wb_store <= mem_store;
       wb_mem_addr <= mem_addr;
       wb_store_data <= mem_store_data;
+      wb_funct3 <= mem_funct3;
     end
   end
 
 
   /* retire trace */
+
+  // mask store data to match spike's byte/half/word reporting
+  logic [31:0] wb_store_masked;
+  assign wb_store_masked = (wb_funct3 == 3'b000) ? {24'd0, wb_store_data[7:0]} :
+                           (wb_funct3 == 3'b001) ? {16'd0, wb_store_data[15:0]} :
+                           wb_store_data;
 
   assign retire_valid = wb_valid;
   assign retire_pc = wb_pc;
@@ -494,7 +502,7 @@ module core (
   assign retire_rd = wb_rd_we ? wb_rd_addr : 5'd0;
   assign retire_rd_data = wb_rd_we ? wb_rd_data : 32'd0;
   assign retire_mem_addr = wb_store ? wb_mem_addr : 32'd0;
-  assign retire_mem_data = wb_store ? wb_store_data : 32'd0;
+  assign retire_mem_data = wb_store ? wb_store_masked : 32'd0;
 
 
   /* performance counters */

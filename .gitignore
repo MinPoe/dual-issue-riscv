@@ -2,5 +2,6 @@
 *.hex
 *.log
 *.trace
+tests/rand/
 __pycache__/
 obj_dir/
