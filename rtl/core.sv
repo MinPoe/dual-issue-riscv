@@ -24,7 +24,14 @@ module core (
   output logic [4:0] retire_rd,
   output logic [31:0] retire_rd_data,
   output logic [31:0] retire_mem_addr,
-  output logic [31:0] retire_mem_data
+  output logic [31:0] retire_mem_data,
+
+  // performance counters
+  output logic [31:0] cnt_cycle,
+  output logic [31:0] cnt_instret,
+  output logic [31:0] cnt_load_use,
+  output logic [31:0] cnt_flush,
+  output logic [31:0] cnt_fetch_empty
 );
 
   // RV32I opcodes
@@ -488,5 +495,83 @@ module core (
   assign retire_rd_data = wb_rd_we ? wb_rd_data : 32'd0;
   assign retire_mem_addr = wb_store ? wb_mem_addr : 32'd0;
   assign retire_mem_data = wb_store ? wb_store_data : 32'd0;
+
+
+  /* performance counters */
+  // every cycle is either a retired insn or a lost slot
+  // tag each bubble at EX entry with the cause, pipeline to WB
+
+  typedef enum logic [1:0] {
+    LOSS_NONE, LOSS_FETCH_EMPTY, LOSS_LOAD_USE, LOSS_FLUSH
+  } loss_e;
+
+  // flush kills IF and ID, so the cycle after flush also produces a bubble
+  logic flush_recovery;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      flush_recovery <= 1'b0;
+    else if (flush)
+      flush_recovery <= 1'b1;
+    else
+      flush_recovery <= 1'b0;
+  end
+
+  // classify bubble cause at EX entry
+  loss_e ex_loss;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      ex_loss <= LOSS_NONE;
+    else if (stall)
+      ex_loss <= LOSS_LOAD_USE;
+    else if (flush || flush_recovery)
+      ex_loss <= LOSS_FLUSH;
+    else if (!if_valid)
+      ex_loss <= LOSS_FETCH_EMPTY;
+    else
+      ex_loss <= LOSS_NONE;
+  end
+
+  // pipeline loss tag through MEM and WB
+  loss_e mem_loss, wb_loss;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mem_loss <= LOSS_NONE;
+      wb_loss <= LOSS_NONE;
+    end
+
+    else begin
+      mem_loss <= ex_loss;
+      wb_loss <= mem_loss;
+    end
+  end
+
+  // count at WB: each cycle is exactly one of {instret, load_use, flush, fetch_empty}
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      cnt_cycle <= 32'd0;
+      cnt_instret <= 32'd0;
+      cnt_load_use <= 32'd0;
+      cnt_flush <= 32'd0;
+      cnt_fetch_empty <= 32'd0;
+    end
+
+    else begin
+      cnt_cycle <= cnt_cycle + 32'd1;
+
+      if (wb_valid)
+        cnt_instret <= cnt_instret + 32'd1;
+
+      else begin
+        case (wb_loss)
+          LOSS_LOAD_USE: cnt_load_use <= cnt_load_use + 32'd1;
+          LOSS_FLUSH: cnt_flush <= cnt_flush + 32'd1;
+          default: cnt_fetch_empty <= cnt_fetch_empty + 32'd1;
+        endcase
+      end
+    end
+  end
 
 endmodule

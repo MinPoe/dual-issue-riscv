@@ -34,6 +34,9 @@ module tb_core;
   logic [31:0] retire_mem_addr, retire_mem_data;
   logic [4:0] retire_rd;
 
+  // performance counters
+  logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
+
   core u_core (
     .clk(clk),
     .rst_n(rst_n),
@@ -49,7 +52,12 @@ module tb_core;
     .retire_rd(retire_rd),
     .retire_rd_data(retire_rd_data),
     .retire_mem_addr(retire_mem_addr),
-    .retire_mem_data(retire_mem_data)
+    .retire_mem_data(retire_mem_data),
+    .cnt_cycle(cnt_cycle),
+    .cnt_instret(cnt_instret),
+    .cnt_load_use(cnt_load_use),
+    .cnt_flush(cnt_flush),
+    .cnt_fetch_empty(cnt_fetch_empty)
   );
 
   localparam TOHOST = 32'h8001_0000;
@@ -93,6 +101,15 @@ module tb_core;
 
     if (cycle == 100000)
       $display("TIMEOUT: no tohost write after %0d cycles", cycle);
+
+    // counter summary and invariant check
+    $display("--- counters ---");
+    $display("  cycle=%0d instret=%0d load_use=%0d flush=%0d fetch_empty=%0d",
+      cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty);
+    if (cnt_cycle == cnt_instret + cnt_load_use + cnt_flush + cnt_fetch_empty)
+      $display("  counter sum OK");
+    else
+      $display("  ERROR: counter sum mismatch (cycle != instret + lost)");
 
     $fclose(trace_fd);
     $finish;
