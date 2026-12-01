@@ -9,7 +9,28 @@ module sva_core (
   input logic [3:0] dmem_we,
   input logic retire_valid,
   input logic [4:0] retire_rd,
-  input logic [31:0] retire_rd_data
+  input logic [31:0] retire_rd_data,
+
+  // forwarding signals
+  input logic ex_rd_we,
+  input logic [4:0] ex_rd_addr,
+  input logic [31:0] ex_alu_result,
+  input logic [31:0] ex_link_pc,
+  input logic ex_jal,
+  input logic ex_jalr,
+  input logic mem_rd_we,
+  input logic [4:0] mem_rd_addr,
+  input logic [4:0] rf_rs1_addr,
+  input logic [4:0] id_rs2_addr,
+  input logic [31:0] id_rs1_fwd,
+  input logic [31:0] id_rs2_fwd,
+
+  // counters
+  input logic [31:0] cnt_cycle,
+  input logic [31:0] cnt_instret,
+  input logic [31:0] cnt_load_use,
+  input logic [31:0] cnt_flush,
+  input logic [31:0] cnt_fetch_empty
 );
 
   // x0 never carries a nonzero value out of the pipeline
@@ -41,6 +62,33 @@ module sva_core (
     retire_valid |-> retire_count >= $past(retire_count)
   ) else $error("SVA: retire order went backwards");
 
+
+  /* forwarding priority: EX beats MEM when both match */
+
+  logic [31:0] ex_fwd_val;
+  assign ex_fwd_val = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+
+  // rs1: if both EX and MEM forward, EX value must win
+  a_fwd_pri_rs1: assert property (@(posedge clk) disable iff (!rst_n)
+    (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr &&
+     mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
+    |-> id_rs1_fwd == ex_fwd_val
+  ) else $error("SVA: forwarding priority wrong for rs1");
+
+  // rs2: same check
+  a_fwd_pri_rs2: assert property (@(posedge clk) disable iff (!rst_n)
+    (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr &&
+     mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr)
+    |-> id_rs2_fwd == ex_fwd_val
+  ) else $error("SVA: forwarding priority wrong for rs2");
+
+
+  /* counter sum: every cycle accounted for */
+
+  a_counter_sum: assert property (@(posedge clk) disable iff (!rst_n)
+    cnt_cycle == cnt_instret + cnt_load_use + cnt_flush + cnt_fetch_empty
+  ) else $error("SVA: counter sum mismatch");
+
 endmodule
 
 bind core sva_core u_sva (
@@ -52,5 +100,22 @@ bind core sva_core u_sva (
   .dmem_we(dmem_we),
   .retire_valid(retire_valid),
   .retire_rd(retire_rd),
-  .retire_rd_data(retire_rd_data)
+  .retire_rd_data(retire_rd_data),
+  .ex_rd_we(ex_rd_we),
+  .ex_rd_addr(ex_rd_addr),
+  .ex_alu_result(ex_alu_result),
+  .ex_link_pc(ex_link_pc),
+  .ex_jal(ex_jal),
+  .ex_jalr(ex_jalr),
+  .mem_rd_we(mem_rd_we),
+  .mem_rd_addr(mem_rd_addr),
+  .rf_rs1_addr(rf_rs1_addr),
+  .id_rs2_addr(id_rs2_addr),
+  .id_rs1_fwd(id_rs1_fwd),
+  .id_rs2_fwd(id_rs2_fwd),
+  .cnt_cycle(cnt_cycle),
+  .cnt_instret(cnt_instret),
+  .cnt_load_use(cnt_load_use),
+  .cnt_flush(cnt_flush),
+  .cnt_fetch_empty(cnt_fetch_empty)
 );
