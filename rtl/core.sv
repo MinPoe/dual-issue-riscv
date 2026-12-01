@@ -34,6 +34,9 @@ module core (
   localparam logic [6:0] OP_AUIPC = 7'b0010111;
   localparam logic [6:0] OP_LOAD = 7'b0000011;
   localparam logic [6:0] OP_STORE = 7'b0100011;
+  localparam logic [6:0] OP_BRANCH = 7'b1100011;
+  localparam logic [6:0] OP_JAL = 7'b1101111;
+  localparam logic [6:0] OP_JALR = 7'b1100111;
 
   typedef enum logic [3:0] {
     ALU_ADD, ALU_SUB, ALU_AND, ALU_OR, ALU_XOR,
@@ -52,6 +55,9 @@ module core (
     if (!rst_n)
       fetch_pc <= 32'h8000_0000;
 
+    else if (flush)
+      fetch_pc <= ex_target;
+
     else if (!stall)
       fetch_pc <= fetch_pc + 32'd4;
   end
@@ -64,6 +70,11 @@ module core (
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
+      if_valid <= 1'b0;
+      if_pc <= 32'd0;
+    end
+
+    else if (flush) begin
       if_valid <= 1'b0;
       if_pc <= 32'd0;
     end
@@ -97,9 +108,13 @@ module core (
 
   always_comb begin
     case (id_opcode)
-      OP_ALU_I, OP_LOAD: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
+      OP_ALU_I, OP_LOAD, OP_JALR: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
       OP_LUI, OP_AUIPC: id_imm = {imem_rdata[31:12], 12'd0};
       OP_STORE: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:25], imem_rdata[11:7]};
+      OP_BRANCH: id_imm = {{20{imem_rdata[31]}}, imem_rdata[7], imem_rdata[30:25],
+                            imem_rdata[11:8], 1'b0};
+      OP_JAL: id_imm = {{12{imem_rdata[31]}}, imem_rdata[19:12], imem_rdata[20],
+                         imem_rdata[30:21], 1'b0};
       default: id_imm = 32'd0;
     endcase
   end
@@ -122,7 +137,8 @@ module core (
 
     // LUI, AUIPC, and stores just add (src1 + imm)
     if (id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
-        id_opcode == OP_LOAD || id_opcode == OP_STORE)
+        id_opcode == OP_LOAD || id_opcode == OP_STORE ||
+        id_opcode == OP_BRANCH || id_opcode == OP_JALR)
       id_alu_op = ALU_ADD;
   end
 
@@ -133,14 +149,22 @@ module core (
 
   logic id_load;
   logic id_store;
+  logic id_branch;
+  logic id_jal;
+  logic id_jalr;
 
-  assign id_use_imm = (id_opcode != OP_ALU_R);
+  assign id_use_imm = (id_opcode != OP_ALU_R && id_opcode != OP_BRANCH);
   assign id_use_pc = (id_opcode == OP_AUIPC);
   assign id_load = (id_opcode == OP_LOAD);
   assign id_store = (id_opcode == OP_STORE);
-  assign id_rd_we = if_valid && (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
-                                 id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
-                                 id_opcode == OP_LOAD);
+  assign id_branch = (id_opcode == OP_BRANCH);
+  assign id_jal = (id_opcode == OP_JAL);
+  assign id_jalr = (id_opcode == OP_JALR);
+  assign id_rd_we = if_valid && id_rd_addr != 5'd0 &&
+                    (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
+                     id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
+                     id_opcode == OP_LOAD ||
+                     id_opcode == OP_JAL || id_opcode == OP_JALR);
 
   // register file
   logic [31:0] id_rs1_data, id_rs2_data;
@@ -184,10 +208,11 @@ module core (
       id_rs2_fwd = mem_rd_data;
 
     // EX→ID (higher priority, most recent)
+    // JAL/JALR forward PC+4, others forward ALU result
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
-      id_rs1_fwd = ex_alu_result;
+      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
-      id_rs2_fwd = ex_alu_result;
+      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
   end
 
 
@@ -208,6 +233,9 @@ module core (
   logic ex_rd_we;
   logic ex_load;
   logic ex_store;
+  logic ex_branch;
+  logic ex_jal;
+  logic ex_jalr;
   logic [2:0] ex_funct3;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -216,14 +244,20 @@ module core (
       ex_rd_we <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
+      ex_branch <= 1'b0;
+      ex_jal <= 1'b0;
+      ex_jalr <= 1'b0;
     end
 
-    else if (stall) begin
+    else if (stall || flush) begin
       // insert bubble
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
+      ex_branch <= 1'b0;
+      ex_jal <= 1'b0;
+      ex_jalr <= 1'b0;
     end
 
     else begin
@@ -242,6 +276,9 @@ module core (
       ex_rd_we <= id_rd_we;
       ex_load <= id_load;
       ex_store <= id_store;
+      ex_branch <= id_branch;
+      ex_jal <= id_jal;
+      ex_jalr <= id_jalr;
       ex_funct3 <= id_funct3;
     end
   end
@@ -272,6 +309,37 @@ module core (
   end
 
 
+  /* EX stage: branch comparator */
+
+  logic ex_branch_taken;
+
+  always_comb begin
+    case (ex_funct3)
+      3'b000: ex_branch_taken = (ex_rs1_data == ex_rs2_data); // BEQ
+      3'b001: ex_branch_taken = (ex_rs1_data != ex_rs2_data); // BNE
+      3'b100: ex_branch_taken = ($signed(ex_rs1_data) < $signed(ex_rs2_data)); // BLT
+      3'b101: ex_branch_taken = ($signed(ex_rs1_data) >= $signed(ex_rs2_data)); // BGE
+      3'b110: ex_branch_taken = (ex_rs1_data < ex_rs2_data); // BLTU
+      3'b111: ex_branch_taken = (ex_rs1_data >= ex_rs2_data); // BGEU
+      default: ex_branch_taken = 1'b0;
+    endcase
+  end
+
+  // flush IF and ID when a branch is taken or a jump executes
+  logic flush;
+  logic [31:0] ex_target;
+
+  assign flush = ex_valid && ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr);
+
+  // branch/JAL target = pc + imm, JALR target = (rs1 + imm) & ~1
+  assign ex_target = ex_jalr ? (ex_alu_result & 32'hFFFF_FFFE) :
+                     (ex_pc + ex_imm);
+
+  // JAL/JALR write pc+4 to rd
+  logic [31:0] ex_link_pc;
+  assign ex_link_pc = ex_pc + 32'd4;
+
+
   /* EX/MEM register */
 
   logic mem_valid;
@@ -300,7 +368,7 @@ module core (
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
       mem_rd_we <= ex_rd_we;
-      mem_alu_result <= ex_alu_result;
+      mem_alu_result <= (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
       mem_load <= ex_load;
       mem_store <= ex_store;
       mem_funct3 <= ex_funct3;
