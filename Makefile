@@ -4,26 +4,37 @@
 #   verilator 5.054
 #   quartus prime 18.1 (windows)
 
-PREFIX  = riscv64-unknown-elf-
-CC      = $(PREFIX)gcc
+PREFIX = riscv64-unknown-elf-
+CC = $(PREFIX)gcc
 OBJDUMP = $(PREFIX)objdump
 OBJCOPY = $(PREFIX)objcopy
 
-ARCH    = -march=rv32i -mabi=ilp32
+ARCH = -march=rv32i -mabi=ilp32
 LDFLAGS = -nostdlib -T tests/link.ld
 
-SPIKE   = spike --isa=rv32i -m0x80000000:0x20000
+SPIKE = spike --isa=rv32i -m0x80000000:0x20000
 
 # verilator
-VFLAGS  = --binary --timing -Irtl --Mdir /tmp/dual-issue-build
-SIM     = /tmp/dual-issue-build/sim_core
+VFLAGS = --binary --timing -Irtl --Mdir /tmp/dual-issue-build
+SIM = /tmp/dual-issue-build/sim_core
 
 ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
+TESTS = alu loadstore branch
 
-.PHONY: all clean sim-build
+.PHONY: all clean sim-build lint check-all
 
 all: $(ASM_ELFS)
+
+# run all lockstep checks
+check-all:
+	@for t in $(TESTS); do \
+	  $(MAKE) tests/asm/$$t.hex spike-$$t rtl-$$t check-$$t || exit 1; \
+	done
+	@echo "all tests passed"
+
+lint:
+	verilator --lint-only -Irtl rtl/core.sv rtl/regfile.sv
 
 tests/asm/%.elf: tests/asm/%.S tests/link.ld
 	$(CC) $(ARCH) $(LDFLAGS) -o $@ $<

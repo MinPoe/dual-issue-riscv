@@ -1,0 +1,38 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install apt packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y verilator gcc-riscv64-unknown-elf device-tree-compiler
+
+      - name: cache spike
+        uses: actions/cache@v4
+        id: cache-spike
+        with:
+          path: /opt/spike
+          key: spike-v1
+
+      - name: build spike
+        if: steps.cache-spike.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/riscv-software-src/riscv-isa-sim.git
+          cd riscv-isa-sim
+          mkdir build && cd build
+          ../configure --prefix=/opt/spike
+          make -j$(nproc)
+          sudo make install
+
+      - name: lint
+        run: make lint
+
+      - name: run tests
+        run: |
+          export PATH="/opt/spike/bin:$PATH"
+          make check-all
