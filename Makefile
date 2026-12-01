@@ -15,7 +15,7 @@ LDFLAGS = -nostdlib -T tests/link.ld
 SPIKE = spike --isa=rv32i -m0x80000000:0x20000
 
 # verilator
-VFLAGS = --binary --timing -Irtl --Mdir /tmp/dual-issue-build
+VFLAGS = --binary --timing --assert -Irtl --Mdir /tmp/dual-issue-build
 SIM = /tmp/dual-issue-build/sim_core
 
 ASM_SRCS = $(wildcard tests/asm/*.S)
@@ -34,7 +34,7 @@ check-all:
 	@echo "all tests passed"
 
 lint:
-	verilator --lint-only -Irtl rtl/core.sv rtl/regfile.sv
+	verilator --lint-only --assert -Irtl rtl/core.sv rtl/regfile.sv tb/sva_core.sv
 
 tests/asm/%.elf: tests/asm/%.S tests/link.ld
 	$(CC) $(ARCH) $(LDFLAGS) -o $@ $<
@@ -46,7 +46,7 @@ tests/asm/%.hex: tests/asm/%.elf
 
 # build verilator sim
 sim-build:
-	verilator $(VFLAGS) tb/tb_core.sv rtl/core.sv rtl/regfile.sv -o sim_core
+	verilator $(VFLAGS) tb/tb_core.sv tb/sva_core.sv rtl/core.sv rtl/regfile.sv -o sim_core
 
 # run a single test on spike: make spike-alu
 spike-%: tests/asm/%.elf
