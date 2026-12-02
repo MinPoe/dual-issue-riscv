@@ -25,6 +25,13 @@ module sva_core (
   input logic [31:0] id_rs1_fwd,
   input logic [31:0] id_rs2_fwd,
 
+  // hazard signals
+  input logic stall,
+  input logic flush,
+  input logic ex_valid,
+  input logic ex_branch,
+  input logic ex_branch_taken,
+
   // counters
   input logic [31:0] cnt_cycle,
   input logic [31:0] cnt_instret,
@@ -89,6 +96,46 @@ module sva_core (
     cnt_cycle == cnt_instret + cnt_load_use + cnt_flush + cnt_fetch_empty
   ) else $error("SVA: counter sum mismatch");
 
+
+
+  /* cover properties: verify each hazard/forwarding path is exercised */
+
+  // EX->ID forwarding
+  c_fwd_ex_rs1: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr);
+
+  c_fwd_ex_rs2: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr);
+
+  // MEM->ID forwarding
+  c_fwd_mem_rs1: cover property (@(posedge clk) disable iff (!rst_n)
+    mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr
+    && !(ex_rd_we && ex_rd_addr == rf_rs1_addr));
+
+  c_fwd_mem_rs2: cover property (@(posedge clk) disable iff (!rst_n)
+    mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr
+    && !(ex_rd_we && ex_rd_addr == id_rs2_addr));
+
+  // EX and MEM both forward to same source (priority case)
+  c_fwd_priority: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr
+    && mem_rd_we && mem_rd_addr == rf_rs1_addr);
+
+  // load-use stall
+  c_load_use: cover property (@(posedge clk) disable iff (!rst_n) stall);
+
+  // flush from taken branch
+  c_flush_branch: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_valid && ex_branch && ex_branch_taken);
+
+  // flush from JAL
+  c_flush_jal: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_valid && ex_jal);
+
+  // flush from JALR
+  c_flush_jalr: cover property (@(posedge clk) disable iff (!rst_n)
+    ex_valid && ex_jalr);
+
 endmodule
 
 bind core sva_core u_sva (
@@ -113,6 +160,11 @@ bind core sva_core u_sva (
   .id_rs2_addr(id_rs2_addr),
   .id_rs1_fwd(id_rs1_fwd),
   .id_rs2_fwd(id_rs2_fwd),
+  .stall(stall),
+  .flush(flush),
+  .ex_valid(ex_valid),
+  .ex_branch(ex_branch),
+  .ex_branch_taken(ex_branch_taken),
   .cnt_cycle(cnt_cycle),
   .cnt_instret(cnt_instret),
   .cnt_load_use(cnt_load_use),
