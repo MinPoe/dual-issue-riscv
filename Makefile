@@ -22,7 +22,7 @@ ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
 TESTS = alu loadstore branch
 
-.PHONY: all clean sim-build lint check-all
+.PHONY: all clean sim-build lint check-all regress
 
 all: $(ASM_ELFS)
 
@@ -62,6 +62,10 @@ rtl-%: tests/asm/%.hex sim-build
 # lockstep compare: make check-alu
 check-%: tests/asm/%.rtl.trace tests/asm/%.spike.log
 	python3 scripts/lockstep.py $^
+
+# 100-seed random regression
+regress: sim-build
+	python3 scripts/regress.py -n 100 -j 4
 
 clean:
 	rm -f tests/asm/*.elf tests/asm/*.log tests/asm/*.hex tests/asm/*.trace

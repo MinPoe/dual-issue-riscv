@@ -390,7 +390,7 @@ module core (
   // byte-enable for stores based on funct3 and address offset
   always_comb begin
     dmem_we = 4'b0000;
-    if (mem_store) begin
+    if (mem_valid && mem_store) begin
       case (mem_funct3)
         3'b000: dmem_we = 4'b0001 << mem_addr[1:0]; // SB
         3'b001: dmem_we = 4'b0011 << mem_addr[1:0]; // SH
