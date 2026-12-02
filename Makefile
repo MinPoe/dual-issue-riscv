@@ -29,7 +29,8 @@ all: $(ASM_ELFS)
 # run all lockstep checks
 check-all:
 	@for t in $(TESTS); do \
-	  $(MAKE) tests/asm/$$t.hex spike-$$t rtl-$$t check-$$t || exit 1; \
+	  $(MAKE) tests/asm/$$t.hex spike-$$t rtl-$$t || exit 1; \
+	  python3 scripts/lockstep.py tests/asm/$$t.rtl.trace tests/asm/$$t.spike.log || exit 1; \
 	done
 	@echo "all tests passed"
 
