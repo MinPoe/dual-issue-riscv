@@ -1,0 +1,115 @@
+// DE1-SoC top-level wrapper
+// KEY[0] = reset (active low), SW[1:0] selects counter on HEX display
+// LEDR[0] = PLL locked, LEDR[1] = core running
+
+module top (
+  input  logic CLOCK_50,
+  input  logic [3:0] KEY,
+  input  logic [9:0] SW,
+  output logic [9:0] LEDR,
+  output logic [6:0] HEX0,
+  output logic [6:0] HEX1,
+  output logic [6:0] HEX2,
+  output logic [6:0] HEX3,
+  output logic [6:0] HEX4,
+  output logic [6:0] HEX5
+);
+
+  logic clk, locked;
+  logic rst_n;
+
+  pll u_pll (
+    .refclk(CLOCK_50),
+    .outclk(clk),
+    .locked(locked)
+  );
+
+  assign rst_n = KEY[0] & locked;
+
+
+  /* instruction memory (M10K block RAM) */
+
+  logic [31:0] imem_addr, imem_rdata;
+  logic [31:0] imem [0:8191];
+
+  initial $readmemh("program.hex", imem);
+
+  always_ff @(posedge clk)
+    imem_rdata <= imem[imem_addr[14:2]];
+
+
+  /* data memory (LUT RAM, combinational read) */
+
+  logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
+  logic [3:0] dmem_we;
+  logic [31:0] dmem [0:1023];
+
+  assign dmem_rdata = dmem[dmem_addr[11:2]];
+
+  always_ff @(posedge clk) begin
+    if (dmem_we[0]) dmem[dmem_addr[11:2]][7:0] <= dmem_wdata[7:0];
+    if (dmem_we[1]) dmem[dmem_addr[11:2]][15:8] <= dmem_wdata[15:8];
+    if (dmem_we[2]) dmem[dmem_addr[11:2]][23:16] <= dmem_wdata[23:16];
+    if (dmem_we[3]) dmem[dmem_addr[11:2]][31:24] <= dmem_wdata[31:24];
+  end
+
+
+  /* core */
+
+  logic retire_valid;
+  logic [31:0] retire_pc, retire_insn, retire_rd_data, retire_mem_addr, retire_mem_data;
+  logic [4:0] retire_rd;
+  logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
+
+  core u_core (
+    .clk(clk),
+    .rst_n(rst_n),
+    .imem_addr(imem_addr),
+    .imem_rdata(imem_rdata),
+    .dmem_addr(dmem_addr),
+    .dmem_wdata(dmem_wdata),
+    .dmem_we(dmem_we),
+    .dmem_rdata(dmem_rdata),
+    .retire_valid(retire_valid),
+    .retire_pc(retire_pc),
+    .retire_insn(retire_insn),
+    .retire_rd(retire_rd),
+    .retire_rd_data(retire_rd_data),
+    .retire_mem_addr(retire_mem_addr),
+    .retire_mem_data(retire_mem_data),
+    .cnt_cycle(cnt_cycle),
+    .cnt_instret(cnt_instret),
+    .cnt_load_use(cnt_load_use),
+    .cnt_flush(cnt_flush),
+    .cnt_fetch_empty(cnt_fetch_empty)
+  );
+
+
+  /* counter display - SW[1:0] selects which counter */
+
+  logic [31:0] display_val;
+
+  always_comb begin
+    case (SW[1:0])
+      2'd0: display_val = cnt_cycle;
+      2'd1: display_val = cnt_instret;
+      2'd2: display_val = cnt_load_use;
+      2'd3: display_val = cnt_flush;
+    endcase
+  end
+
+  hex_display u_hex0 (.val(display_val[3:0]),   .seg(HEX0));
+  hex_display u_hex1 (.val(display_val[7:4]),   .seg(HEX1));
+  hex_display u_hex2 (.val(display_val[11:8]),  .seg(HEX2));
+  hex_display u_hex3 (.val(display_val[15:12]), .seg(HEX3));
+  hex_display u_hex4 (.val(display_val[19:16]), .seg(HEX4));
+  hex_display u_hex5 (.val(display_val[23:20]), .seg(HEX5));
+
+
+  /* LEDs */
+
+  assign LEDR[0] = locked;
+  assign LEDR[1] = retire_valid;
+  assign LEDR[9:2] = 8'd0;
+
+endmodule

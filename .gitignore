@@ -5,3 +5,24 @@
 tests/rand/
 __pycache__/
 obj_dir/
+
+# quartus
+quartus/db/
+quartus/incremental_db/
+quartus/output_files/
+quartus/*.qpf
+quartus/*.qws
+quartus/*.rpt
+quartus/*.qdf
+quartus/*.done
+quartus/*.sof
+quartus/*.pof
+quartus/*.jdi
+quartus/*.pin
+quartus/*.summary
+quartus/*.smsg
+quartus/simulation/
+quartus/*.bak
+quartus/*.txt
+quartus/top.qsf
+quartus/program.hex
