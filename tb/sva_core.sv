@@ -46,7 +46,9 @@ module sva_core (
   input logic [31:0] cnt_instret,
   input logic [31:0] cnt_load_use,
   input logic [31:0] cnt_flush,
-  input logic [31:0] cnt_fetch_empty
+  input logic [31:0] cnt_fetch_empty,
+  input logic [31:0] cnt_dual,
+  input logic [31:0] cnt_pair_hazard
 );
 
   // x0 never carries a nonzero value out of the pipeline (lane 0)
@@ -113,12 +115,14 @@ module sva_core (
   ) else $error("SVA: EX1 forwarding not highest priority for rs2");
 
 
-  /* counter invariant: instret can exceed cycle count with dual-issue */
-  // instret + losses >= cycle (losses only track lane 0 slot)
+  /* counter invariant: 2 slots per cycle */
+  // when lane 0 is lost, both slots are lost (counts double)
+  // when lane 0 issues but lane 1 can't, pair_hazard accounts for the lane 1 slot
 
-  a_counter_sane: assert property (@(posedge clk) disable iff (!rst_n)
-    cnt_instret + cnt_load_use + cnt_flush + cnt_fetch_empty >= cnt_cycle
-  ) else $error("SVA: counter sanity check failed");
+  a_counter_sum: assert property (@(posedge clk) disable iff (!rst_n)
+    cnt_instret + 32'd2 * (cnt_load_use + cnt_flush + cnt_fetch_empty) + cnt_pair_hazard
+    == cnt_cycle * 32'd2
+  ) else $error("SVA: counter sum check failed");
 
 
   /* cover properties: verify each hazard/forwarding path is exercised */
@@ -209,5 +213,7 @@ bind core sva_core u_sva (
   .cnt_instret(cnt_instret),
   .cnt_load_use(cnt_load_use),
   .cnt_flush(cnt_flush),
-  .cnt_fetch_empty(cnt_fetch_empty)
+  .cnt_fetch_empty(cnt_fetch_empty),
+  .cnt_dual(cnt_dual),
+  .cnt_pair_hazard(cnt_pair_hazard)
 );

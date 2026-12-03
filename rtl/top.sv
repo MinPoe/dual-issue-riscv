@@ -73,6 +73,7 @@ module top (
   logic [31:0] retire1_pc, retire1_insn, retire1_rd_data;
   logic [4:0] retire1_rd;
   logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
+  logic [31:0] cnt_dual, cnt_pair_hazard;
 
   core u_core (
     .clk(clk),
@@ -100,7 +101,9 @@ module top (
     .cnt_instret(cnt_instret),
     .cnt_load_use(cnt_load_use),
     .cnt_flush(cnt_flush),
-    .cnt_fetch_empty(cnt_fetch_empty)
+    .cnt_fetch_empty(cnt_fetch_empty),
+    .cnt_dual(cnt_dual),
+    .cnt_pair_hazard(cnt_pair_hazard)
   );
 
 

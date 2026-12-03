@@ -39,7 +39,9 @@ module core (
   output logic [31:0] cnt_instret,
   output logic [31:0] cnt_load_use,
   output logic [31:0] cnt_flush,
-  output logic [31:0] cnt_fetch_empty
+  output logic [31:0] cnt_fetch_empty,
+  output logic [31:0] cnt_dual,
+  output logic [31:0] cnt_pair_hazard
 );
 
   // RV32I opcodes
@@ -907,8 +909,36 @@ module core (
     end
   end
 
-  // count at WB: each cycle is exactly one of {instret, load_use, flush, fetch_empty}
-  // instret counts both lanes
+  // lane 1 slot loss: why didn't lane 1 issue this cycle?
+  // piped alongside lane 0 loss tag
+  logic ex1_pair_hazard, mem1_pair_hazard, wb1_pair_hazard;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      ex1_pair_hazard <= 1'b0;
+
+    else if (stall || flush || flush_recovery || !issue_valid)
+      ex1_pair_hazard <= 1'b0;  // lane 0 didn't issue, so lane 1 loss is same cause
+
+    else
+      ex1_pair_hazard <= !issue_valid_1;  // lane 0 issued but lane 1 couldn't
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mem1_pair_hazard <= 1'b0;
+      wb1_pair_hazard <= 1'b0;
+    end
+
+    else begin
+      mem1_pair_hazard <= ex1_pair_hazard;
+      wb1_pair_hazard <= mem1_pair_hazard;
+    end
+  end
+
+  // count at WB
+  // lane 0 slot: exactly one of {instret, load_use, flush, fetch_empty}
+  // lane 1 slot: either retired (wb1_valid) or lost to pair/structural hazard
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       cnt_cycle <= 32'd0;
@@ -916,13 +946,18 @@ module core (
       cnt_load_use <= 32'd0;
       cnt_flush <= 32'd0;
       cnt_fetch_empty <= 32'd0;
+      cnt_dual <= 32'd0;
+      cnt_pair_hazard <= 32'd0;
     end
 
     else begin
       cnt_cycle <= cnt_cycle + 32'd1;
 
-      if (wb_valid)
+      if (wb_valid) begin
         cnt_instret <= cnt_instret + 32'd1 + {31'd0, wb1_valid};
+        if (wb1_valid)
+          cnt_dual <= cnt_dual + 32'd1;
+      end
 
       else begin
         case (wb_loss)
@@ -931,6 +966,9 @@ module core (
           default: cnt_fetch_empty <= cnt_fetch_empty + 32'd1;
         endcase
       end
+
+      if (wb1_pair_hazard)
+        cnt_pair_hazard <= cnt_pair_hazard + 32'd1;
     end
   end
 
