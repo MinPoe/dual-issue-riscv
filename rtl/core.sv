@@ -250,13 +250,20 @@ module core (
 
   regfile u_regfile (
     .clk(clk),
-    .rs1_addr(rf_rs1_addr),
-    .rs2_addr(id_rs2_addr),
-    .rs1_data(id_rs1_data),
-    .rs2_data(id_rs2_data),
-    .we(wb_rd_we),
-    .rd_addr(wb_rd_addr),
-    .rd_data(wb_rd_data)
+    .rs1a_addr(rf_rs1_addr),
+    .rs2a_addr(id_rs2_addr),
+    .rs1a_data(id_rs1_data),
+    .rs2a_data(id_rs2_data),
+    .rs1b_addr(5'd0),
+    .rs2b_addr(5'd0),
+    .rs1b_data(),
+    .rs2b_data(),
+    .we_a(wb_rd_we),
+    .rd_a_addr(wb_rd_addr),
+    .rd_a_data(wb_rd_data),
+    .we_b(1'b0),
+    .rd_b_addr(5'd0),
+    .rd_b_data(32'd0)
   );
 
 
