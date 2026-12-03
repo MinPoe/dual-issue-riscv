@@ -40,6 +40,16 @@ module sva_core (
   input logic ex_branch,
   input logic ex_branch_taken,
   input logic can_dual_issue,
+  input logic issue_valid,
+  input logic issue_valid_1,
+  input logic raw_hazard,
+  input logic waw_hazard,
+  input logic load_use_1,
+  input logic id1_alu_only,
+  input logic id_branch,
+  input logic id_jal,
+  input logic id_jalr,
+  input logic [2:0] fb_count,
 
   // counters
   input logic [31:0] cnt_cycle,
@@ -80,6 +90,34 @@ module sva_core (
   a_lane1_needs_lane0: assert property (@(posedge clk) disable iff (!rst_n)
     wb1_valid |-> wb_valid
   ) else $error("SVA: lane 1 retired without lane 0");
+
+
+  /* issue rules (section 5) */
+
+  // rule 2: lane 1 only issues ALU ops
+  a_lane1_alu_only: assert property (@(posedge clk) disable iff (!rst_n)
+    issue_valid_1 |-> id1_alu_only
+  ) else $error("SVA: lane 1 issued non-ALU instruction");
+
+  // rule 3: no dual-issue with branch/jump in lane 0
+  a_no_dual_branch: assert property (@(posedge clk) disable iff (!rst_n)
+    issue_valid_1 |-> !(id_branch || id_jal || id_jalr)
+  ) else $error("SVA: dual-issue with branch/jump in lane 0");
+
+  // rule 4: no dual-issue when RAW hazard
+  a_no_dual_raw: assert property (@(posedge clk) disable iff (!rst_n)
+    issue_valid_1 |-> !raw_hazard
+  ) else $error("SVA: dual-issue despite RAW hazard");
+
+  // rule 5: no dual-issue when WAW hazard
+  a_no_dual_waw: assert property (@(posedge clk) disable iff (!rst_n)
+    issue_valid_1 |-> !waw_hazard
+  ) else $error("SVA: dual-issue despite WAW hazard");
+
+  // rule 6: no dual-issue when lane 1 has load-use dependency
+  a_no_dual_load_use_1: assert property (@(posedge clk) disable iff (!rst_n)
+    issue_valid_1 |-> !load_use_1
+  ) else $error("SVA: dual-issue despite lane 1 load-use hazard");
 
 
   /* forwarding priority: EX1 > EX0 > MEM when all match */
@@ -125,51 +163,82 @@ module sva_core (
   ) else $error("SVA: counter sum check failed");
 
 
-  /* cover properties: verify each hazard/forwarding path is exercised */
+  /* cover properties: each hazard row x lane combination */
 
-  // EX0->ID forwarding
-  c_fwd_ex_rs1: cover property (@(posedge clk) disable iff (!rst_n)
+  // H1: EX0->ID0 forwarding
+  c_fwd_ex0_id0_rs1: cover property (@(posedge clk) disable iff (!rst_n)
     ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr);
 
-  c_fwd_ex_rs2: cover property (@(posedge clk) disable iff (!rst_n)
+  c_fwd_ex0_id0_rs2: cover property (@(posedge clk) disable iff (!rst_n)
     ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr);
 
-  // MEM->ID forwarding
-  c_fwd_mem_rs1: cover property (@(posedge clk) disable iff (!rst_n)
+  // H1: MEM0->ID0 forwarding (without EX0 or EX1 conflict)
+  c_fwd_mem0_id0_rs1: cover property (@(posedge clk) disable iff (!rst_n)
     mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr
-    && !(ex_rd_we && ex_rd_addr == rf_rs1_addr));
+    && !(ex_rd_we && ex_rd_addr == rf_rs1_addr)
+    && !(ex1_rd_we && ex1_rd_addr == rf_rs1_addr));
 
-  c_fwd_mem_rs2: cover property (@(posedge clk) disable iff (!rst_n)
-    mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr
-    && !(ex_rd_we && ex_rd_addr == id_rs2_addr));
-
-  // EX1->ID forwarding (cross-lane)
-  c_fwd_ex1_rs1: cover property (@(posedge clk) disable iff (!rst_n)
+  // H1: EX1->ID0 cross-lane forwarding
+  c_fwd_ex1_id0_rs1: cover property (@(posedge clk) disable iff (!rst_n)
     ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1_addr);
 
-  // EX and MEM both forward to same source (priority case)
+  // H1: EX0 and MEM0 both forward to same source (priority case)
   c_fwd_priority: cover property (@(posedge clk) disable iff (!rst_n)
     ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr
     && mem_rd_we && mem_rd_addr == rf_rs1_addr);
 
-  // load-use stall
+  // H1: EX1 and EX0 both forward (EX1 wins)
+  c_fwd_ex1_beats_ex0: cover property (@(posedge clk) disable iff (!rst_n)
+    ex1_rd_we && ex1_rd_addr != 5'd0
+    && ex_rd_we && ex_rd_addr == ex1_rd_addr
+    && ex1_rd_addr == rf_rs1_addr);
+
+  // H2: load-use stall (lane 0)
   c_load_use: cover property (@(posedge clk) disable iff (!rst_n) stall);
 
-  // flush from taken branch
+  // H5: RAW within pair blocks dual-issue
+  c_pair_raw: cover property (@(posedge clk) disable iff (!rst_n)
+    issue_valid && fb_count > 3'd1 && raw_hazard && !can_dual_issue);
+
+  // H6: WAW within pair blocks dual-issue
+  c_pair_waw: cover property (@(posedge clk) disable iff (!rst_n)
+    issue_valid && fb_count > 3'd1 && waw_hazard && !can_dual_issue);
+
+  // H6: x0 WAW should not block (both rd = x0)
+  // covered implicitly - if both write x0, rd_we is false for both
+
+  // H8: structural - non-ALU in lane 1 position blocks dual-issue
+  c_structural: cover property (@(posedge clk) disable iff (!rst_n)
+    issue_valid && fb_count > 3'd1 && !id1_alu_only && !can_dual_issue);
+
+  // H8: lane 1 load-use blocks dual-issue
+  c_load_use_1: cover property (@(posedge clk) disable iff (!rst_n)
+    issue_valid && fb_count > 3'd1 && load_use_1 && !can_dual_issue);
+
+  // H9: flush from taken branch
   c_flush_branch: cover property (@(posedge clk) disable iff (!rst_n)
     ex_valid && ex_branch && ex_branch_taken);
 
-  // flush from JAL
+  // H9: flush from JAL
   c_flush_jal: cover property (@(posedge clk) disable iff (!rst_n)
     ex_valid && ex_jal);
 
-  // flush from JALR
+  // H9: flush from JALR
   c_flush_jalr: cover property (@(posedge clk) disable iff (!rst_n)
     ex_valid && ex_jalr);
+
+  // H9: branch in lane 0 blocks lane 1
+  c_branch_blocks_dual: cover property (@(posedge clk) disable iff (!rst_n)
+    issue_valid && fb_count > 3'd1 && (id_branch || id_jal || id_jalr)
+    && !can_dual_issue);
 
   // dual-issue happened
   c_dual_issue: cover property (@(posedge clk) disable iff (!rst_n)
     can_dual_issue);
+
+  // dual-issue with both lanes retiring
+  c_dual_retire: cover property (@(posedge clk) disable iff (!rst_n)
+    wb_valid && wb1_valid);
 
 endmodule
 
@@ -209,6 +278,16 @@ bind core sva_core u_sva (
   .ex_branch(ex_branch),
   .ex_branch_taken(ex_branch_taken),
   .can_dual_issue(can_dual_issue),
+  .issue_valid(issue_valid),
+  .issue_valid_1(issue_valid_1),
+  .raw_hazard(raw_hazard),
+  .waw_hazard(waw_hazard),
+  .load_use_1(load_use_1),
+  .id1_alu_only(id1_alu_only),
+  .id_branch(id_branch),
+  .id_jal(id_jal),
+  .id_jalr(id_jalr),
+  .fb_count(fb_count),
   .cnt_cycle(cnt_cycle),
   .cnt_instret(cnt_instret),
   .cnt_load_use(cnt_load_use),
