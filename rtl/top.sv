@@ -107,16 +107,20 @@ module top (
   );
 
 
-  /* counter display - SW[1:0] selects which counter */
+  /* counter display - SW[2:0] selects which counter */
 
   logic [31:0] display_val;
 
   always_comb begin
-    case (SW[1:0])
-      2'd0: display_val = cnt_cycle;
-      2'd1: display_val = cnt_instret;
-      2'd2: display_val = cnt_load_use;
-      2'd3: display_val = cnt_flush;
+    case (SW[2:0])
+      3'd0: display_val = cnt_cycle;
+      3'd1: display_val = cnt_instret;
+      3'd2: display_val = cnt_load_use;
+      3'd3: display_val = cnt_flush;
+      3'd4: display_val = cnt_fetch_empty;
+      3'd5: display_val = cnt_dual;
+      3'd6: display_val = cnt_pair_hazard;
+      default: display_val = 32'd0;
     endcase
   end
 
