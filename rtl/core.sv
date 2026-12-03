@@ -1,7 +1,7 @@
-// 5-stage RISC-V pipeline (RV32I)
-// IF → ID → EX → MEM → WB
+// dual-issue RISC-V pipeline (RV32I)
+// IF → ID → EX → MEM → WB, two lanes
+// lane 0: all ops; lane 1: ALU-only (R, I, LUI, AUIPC)
 // banked instruction memory (even/odd word) for dual-issue fetch
-// address captured at posedge, data available one cycle later
 
 module core (
   input logic clk,
@@ -18,7 +18,7 @@ module core (
   output logic [3:0] dmem_we,
   input logic [31:0] dmem_rdata,
 
-  // retire trace
+  // retire trace (lane 0)
   output logic retire_valid,
   output logic [31:0] retire_pc,
   output logic [31:0] retire_insn,
@@ -26,6 +26,13 @@ module core (
   output logic [31:0] retire_rd_data,
   output logic [31:0] retire_mem_addr,
   output logic [31:0] retire_mem_data,
+
+  // retire trace (lane 1)
+  output logic retire1_valid,
+  output logic [31:0] retire1_pc,
+  output logic [31:0] retire1_insn,
+  output logic [4:0] retire1_rd,
+  output logic [31:0] retire1_rd_data,
 
   // performance counters
   output logic [31:0] cnt_cycle,
@@ -108,11 +115,20 @@ module core (
   logic [31:0] fb_pc [0:3];
   logic [31:0] fb_insn [0:3];
 
+  // pop 1 or 2 entries depending on dual-issue
+  logic [1:0] pop_cnt;
+  assign pop_cnt = stall ? 2'd0 :
+                   issue_valid_1 ? 2'd2 :
+                   issue_valid ? 2'd1 : 2'd0;
+
   // stall fetch when buffer won't have room for 2 entries next cycle
-  wire [2:0] fb_next_count = fb_count + {1'b0, push_cnt} - {2'd0, fb_pop};
+  logic [1:0] push_cnt;
+  assign push_cnt = if_valid ? (if_skip_lo ? 2'd1 : 2'd2) : 2'd0;
+
+  wire [2:0] fb_next_count = fb_count + {1'b0, push_cnt} - {1'b0, pop_cnt};
   assign fetch_stall = (fb_next_count >= 3'd3);
 
-  // issue from buffer head (scalar: 1 per cycle)
+  // lane 0: issue from buffer head
   logic issue_valid;
   logic [31:0] issue_pc, issue_insn;
 
@@ -120,11 +136,13 @@ module core (
   assign issue_pc = fb_pc[fb_head];
   assign issue_insn = fb_insn[fb_head];
 
-  logic [1:0] push_cnt;
-  assign push_cnt = if_valid ? (if_skip_lo ? 2'd1 : 2'd2) : 2'd0;
+  // lane 1: issue from buffer head + 1
+  logic issue_valid_1;
+  logic [31:0] issue_pc_1, issue_insn_1;
 
-  logic fb_pop;
-  assign fb_pop = issue_valid && !stall;
+  assign issue_valid_1 = can_dual_issue;
+  assign issue_pc_1 = fb_pc[fb_head + 2'd1];
+  assign issue_insn_1 = fb_insn[fb_head + 2'd1];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n || flush) begin
@@ -150,20 +168,19 @@ module core (
         fb_tail <= fb_tail + push_cnt[1:0];
       end
 
-      if (fb_pop)
-        fb_head <= fb_head + 2'd1;
+      if (pop_cnt != 2'd0)
+        fb_head <= fb_head + pop_cnt;
 
-      fb_count <= fb_count + {1'b0, push_cnt} - {2'd0, fb_pop};
+      fb_count <= fb_count + {1'b0, push_cnt} - {1'b0, pop_cnt};
     end
   end
 
 
-  /* ID stage: decode + register read */
+  /* lane 0 ID: decode + register read */
 
   logic [31:0] id_insn;
   assign id_insn = issue_insn;
 
-  // instruction fields
   logic [6:0] id_opcode;
   logic [4:0] id_rd_addr;
   logic [4:0] id_rs1_addr;
@@ -241,8 +258,96 @@ module core (
                      id_opcode == OP_LOAD ||
                      id_opcode == OP_JAL || id_opcode == OP_JALR);
 
-  // register file
+
+  /* lane 1 ID: decode (ALU-only subset) */
+
+  logic [6:0] id1_opcode;
+  logic [4:0] id1_rd_addr, id1_rs1_addr, id1_rs2_addr;
+  logic [2:0] id1_funct3;
+  logic [6:0] id1_funct7;
+
+  assign id1_opcode = issue_insn_1[6:0];
+  assign id1_rd_addr = issue_insn_1[11:7];
+  assign id1_rs1_addr = issue_insn_1[19:15];
+  assign id1_rs2_addr = issue_insn_1[24:20];
+  assign id1_funct3 = issue_insn_1[14:12];
+  assign id1_funct7 = issue_insn_1[31:25];
+
+  logic [31:0] id1_imm;
+
+  always_comb begin
+    case (id1_opcode)
+      OP_ALU_I: id1_imm = {{20{issue_insn_1[31]}}, issue_insn_1[31:20]};
+      OP_LUI, OP_AUIPC: id1_imm = {issue_insn_1[31:12], 12'd0};
+      default: id1_imm = 32'd0;
+    endcase
+  end
+
+  alu_op_e id1_alu_op;
+
+  always_comb begin
+    case (id1_funct3)
+      3'b000: id1_alu_op = (id1_opcode == OP_ALU_R && id1_funct7[5]) ? ALU_SUB : ALU_ADD;
+      3'b001: id1_alu_op = ALU_SLL;
+      3'b010: id1_alu_op = ALU_SLT;
+      3'b011: id1_alu_op = ALU_SLTU;
+      3'b100: id1_alu_op = ALU_XOR;
+      3'b101: id1_alu_op = (id1_funct7[5]) ? ALU_SRA : ALU_SRL;
+      3'b110: id1_alu_op = ALU_OR;
+      3'b111: id1_alu_op = ALU_AND;
+      default: id1_alu_op = ALU_ADD;
+    endcase
+
+    if (id1_opcode == OP_LUI || id1_opcode == OP_AUIPC)
+      id1_alu_op = ALU_ADD;
+  end
+
+  logic id1_use_imm, id1_use_pc, id1_rd_we;
+
+  assign id1_use_imm = (id1_opcode != OP_ALU_R);
+  assign id1_use_pc = (id1_opcode == OP_AUIPC);
+  assign id1_rd_we = issue_valid_1 && id1_rd_addr != 5'd0 &&
+                     (id1_opcode == OP_ALU_R || id1_opcode == OP_ALU_I ||
+                      id1_opcode == OP_LUI || id1_opcode == OP_AUIPC);
+
+  // LUI has no rs1; force x0 so regfile returns 0
+  logic [4:0] rf_rs1b_addr;
+  assign rf_rs1b_addr = (id1_opcode == OP_LUI) ? 5'd0 : id1_rs1_addr;
+
+
+  /* dual-issue logic */
+  // lane 1 is ALU-only, never paired with branches/jumps
+
+  logic id1_alu_only;
+  assign id1_alu_only = (id1_opcode == OP_ALU_R || id1_opcode == OP_ALU_I ||
+                         id1_opcode == OP_LUI || id1_opcode == OP_AUIPC);
+
+  // RAW: lane 0 writes rd that lane 1 reads
+  logic raw_hazard;
+  assign raw_hazard = id_rd_we && id_rd_addr != 5'd0 &&
+                      (id_rd_addr == rf_rs1b_addr || id_rd_addr == id1_rs2_addr);
+
+  // WAW: both lanes write same rd
+  logic waw_hazard;
+  assign waw_hazard = id_rd_we && id1_rd_addr != 5'd0 &&
+                      id_rd_addr == id1_rd_addr;
+
+  // load-use: previous lane 0 load conflicts with lane 1 sources
+  logic load_use_1;
+  assign load_use_1 = ex_load && ex_rd_addr != 5'd0 &&
+                      (ex_rd_addr == rf_rs1b_addr || ex_rd_addr == id1_rs2_addr);
+
+  logic can_dual_issue;
+  assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
+                          id1_alu_only &&
+                          !(id_branch || id_jal || id_jalr) &&
+                          !raw_hazard && !waw_hazard && !load_use_1;
+
+
+  /* register file */
+
   logic [31:0] id_rs1_data, id_rs2_data;
+  logic [31:0] id1_rs1_data, id1_rs2_data;
 
   // LUI has no rs1 field; force x0 so regfile returns 0
   logic [4:0] rf_rs1_addr;
@@ -254,20 +359,21 @@ module core (
     .rs2a_addr(id_rs2_addr),
     .rs1a_data(id_rs1_data),
     .rs2a_data(id_rs2_data),
-    .rs1b_addr(5'd0),
-    .rs2b_addr(5'd0),
-    .rs1b_data(),
-    .rs2b_data(),
+    .rs1b_addr(rf_rs1b_addr),
+    .rs2b_addr(id1_rs2_addr),
+    .rs1b_data(id1_rs1_data),
+    .rs2b_data(id1_rs2_data),
     .we_a(wb_rd_we),
     .rd_a_addr(wb_rd_addr),
     .rd_a_data(wb_rd_data),
-    .we_b(1'b0),
-    .rd_b_addr(5'd0),
-    .rd_b_data(32'd0)
+    .we_b(wb1_rd_we),
+    .rd_b_addr(wb1_rd_addr),
+    .rd_b_data(wb1_rd_data)
   );
 
 
   /* load-use stall: if EX has a load whose rd matches an ID source, stall 1 cycle */
+  // lane 1 load-use just prevents dual-issue, doesn't stall lane 0
 
   logic stall;
   assign stall = ex_load && ex_rd_addr != 5'd0 &&
@@ -275,7 +381,7 @@ module core (
 
 
   /* forwarding: EX and MEM results bypass regfile for RAW hazards */
-  // WB→ID is handled by regfile write-through
+  // priority: EX1 > EX0 > MEM1 > MEM0 > regfile (write-through handles WB)
 
   logic [31:0] id_rs1_fwd, id_rs2_fwd;
 
@@ -283,22 +389,65 @@ module core (
     id_rs1_fwd = id_rs1_data;
     id_rs2_fwd = id_rs2_data;
 
-    // MEM→ID (lower priority)
+    // MEM0→ID0
     if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
       id_rs1_fwd = mem_rd_data;
     if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr)
       id_rs2_fwd = mem_rd_data;
 
-    // EX→ID (higher priority, most recent)
-    // JAL/JALR forward PC+4, others forward ALU result
+    // MEM1→ID0
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = mem1_rd_data;
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == id_rs2_addr)
+      id_rs2_fwd = mem1_rd_data;
+
+    // EX0→ID0
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
       id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
       id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+
+    // EX1→ID0 (highest priority, youngest in-flight)
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = ex1_alu_result;
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == id_rs2_addr)
+      id_rs2_fwd = ex1_alu_result;
+  end
+
+  // lane 1 forwarding (same priority chain)
+  logic [31:0] id1_rs1_fwd, id1_rs2_fwd;
+
+  always_comb begin
+    id1_rs1_fwd = id1_rs1_data;
+    id1_rs2_fwd = id1_rs2_data;
+
+    // MEM0→ID1
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1b_addr)
+      id1_rs1_fwd = mem_rd_data;
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id1_rs2_addr)
+      id1_rs2_fwd = mem_rd_data;
+
+    // MEM1→ID1
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == rf_rs1b_addr)
+      id1_rs1_fwd = mem1_rd_data;
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == id1_rs2_addr)
+      id1_rs2_fwd = mem1_rd_data;
+
+    // EX0→ID1
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1b_addr)
+      id1_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id1_rs2_addr)
+      id1_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+
+    // EX1→ID1
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1b_addr)
+      id1_rs1_fwd = ex1_alu_result;
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == id1_rs2_addr)
+      id1_rs2_fwd = ex1_alu_result;
   end
 
 
-  /* ID/EX register */
+  /* lane 0 ID/EX register */
 
   logic ex_valid;
   logic [31:0] ex_pc;
@@ -366,7 +515,45 @@ module core (
   end
 
 
-  /* EX stage: ALU */
+  /* lane 1 ID/EX register */
+
+  logic ex1_valid;
+  logic [31:0] ex1_pc, ex1_insn;
+  logic [31:0] ex1_rs1_data, ex1_rs2_data;
+  logic [31:0] ex1_imm;
+  alu_op_e ex1_alu_op;
+  logic ex1_use_imm, ex1_use_pc;
+  logic [4:0] ex1_rd_addr;
+  logic ex1_rd_we;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ex1_valid <= 1'b0;
+      ex1_rd_we <= 1'b0;
+    end
+
+    else if (stall || flush) begin
+      ex1_valid <= 1'b0;
+      ex1_rd_we <= 1'b0;
+    end
+
+    else begin
+      ex1_valid <= issue_valid_1;
+      ex1_pc <= issue_pc_1;
+      ex1_insn <= issue_insn_1;
+      ex1_rs1_data <= id1_rs1_fwd;
+      ex1_rs2_data <= id1_rs2_fwd;
+      ex1_imm <= id1_imm;
+      ex1_alu_op <= id1_alu_op;
+      ex1_use_imm <= id1_use_imm;
+      ex1_use_pc <= id1_use_pc;
+      ex1_rd_addr <= id1_rd_addr;
+      ex1_rd_we <= id1_rd_we;
+    end
+  end
+
+
+  /* lane 0 EX: ALU */
 
   logic [31:0] ex_alu_a, ex_alu_b;
   logic [31:0] ex_alu_result;
@@ -391,7 +578,32 @@ module core (
   end
 
 
-  /* EX stage: branch comparator */
+  /* lane 1 EX: ALU */
+
+  logic [31:0] ex1_alu_a, ex1_alu_b;
+  logic [31:0] ex1_alu_result;
+
+  assign ex1_alu_a = ex1_use_pc ? ex1_pc : ex1_rs1_data;
+  assign ex1_alu_b = ex1_use_imm ? ex1_imm : ex1_rs2_data;
+
+  always_comb begin
+    case (ex1_alu_op)
+      ALU_ADD: ex1_alu_result = ex1_alu_a + ex1_alu_b;
+      ALU_SUB: ex1_alu_result = ex1_alu_a - ex1_alu_b;
+      ALU_AND: ex1_alu_result = ex1_alu_a & ex1_alu_b;
+      ALU_OR: ex1_alu_result = ex1_alu_a | ex1_alu_b;
+      ALU_XOR: ex1_alu_result = ex1_alu_a ^ ex1_alu_b;
+      ALU_SLT: ex1_alu_result = {31'd0, $signed(ex1_alu_a) < $signed(ex1_alu_b)};
+      ALU_SLTU: ex1_alu_result = {31'd0, ex1_alu_a < ex1_alu_b};
+      ALU_SLL: ex1_alu_result = ex1_alu_a << ex1_alu_b[4:0];
+      ALU_SRL: ex1_alu_result = ex1_alu_a >> ex1_alu_b[4:0];
+      ALU_SRA: ex1_alu_result = $unsigned($signed(ex1_alu_a) >>> ex1_alu_b[4:0]);
+      default: ex1_alu_result = 32'd0;
+    endcase
+  end
+
+
+  /* lane 0 EX: branch comparator */
 
   logic ex_branch_taken;
 
@@ -422,7 +634,7 @@ module core (
   assign ex_link_pc = ex_pc + 32'd4;
 
 
-  /* EX/MEM register */
+  /* lane 0 EX/MEM register */
 
   logic mem_valid;
   logic [31:0] mem_pc;
@@ -459,7 +671,37 @@ module core (
     end
   end
 
-  // data memory interface (loads and stores share the address)
+
+  /* lane 1 EX/MEM register (ALU-only, no memory ops) */
+
+  logic mem1_valid;
+  logic [31:0] mem1_pc, mem1_insn;
+  logic [4:0] mem1_rd_addr;
+  logic mem1_rd_we;
+  logic [31:0] mem1_alu_result;
+
+  logic [31:0] mem1_rd_data;
+  assign mem1_rd_data = mem1_alu_result;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mem1_valid <= 1'b0;
+      mem1_rd_we <= 1'b0;
+    end
+
+    else begin
+      mem1_valid <= ex1_valid;
+      mem1_pc <= ex1_pc;
+      mem1_insn <= ex1_insn;
+      mem1_rd_addr <= ex1_rd_addr;
+      mem1_rd_we <= ex1_rd_we;
+      mem1_alu_result <= ex1_alu_result;
+    end
+  end
+
+
+  /* lane 0 MEM: data memory interface */
+
   assign dmem_addr = mem_addr;
 
   // byte-enable for stores based on funct3 and address offset
@@ -528,7 +770,7 @@ module core (
   assign mem_rd_data = mem_load ? mem_load_data : mem_alu_result;
 
 
-  /* MEM/WB register */
+  /* lane 0 MEM/WB register */
 
   logic wb_valid;
   logic [31:0] wb_pc;
@@ -563,7 +805,32 @@ module core (
   end
 
 
-  /* retire trace */
+  /* lane 1 MEM/WB register */
+
+  logic wb1_valid;
+  logic [31:0] wb1_pc, wb1_insn;
+  logic [4:0] wb1_rd_addr;
+  logic wb1_rd_we;
+  logic [31:0] wb1_rd_data;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      wb1_valid <= 1'b0;
+      wb1_rd_we <= 1'b0;
+    end
+
+    else begin
+      wb1_valid <= mem1_valid;
+      wb1_pc <= mem1_pc;
+      wb1_insn <= mem1_insn;
+      wb1_rd_addr <= mem1_rd_addr;
+      wb1_rd_we <= mem1_rd_we;
+      wb1_rd_data <= mem1_alu_result;
+    end
+  end
+
+
+  /* lane 0 retire trace */
 
   // mask store data to match spike's byte/half/word reporting
   logic [31:0] wb_store_masked;
@@ -578,6 +845,15 @@ module core (
   assign retire_rd_data = wb_rd_we ? wb_rd_data : 32'd0;
   assign retire_mem_addr = wb_store ? wb_mem_addr : 32'd0;
   assign retire_mem_data = wb_store ? wb_store_masked : 32'd0;
+
+
+  /* lane 1 retire trace */
+
+  assign retire1_valid = wb1_valid;
+  assign retire1_pc = wb1_pc;
+  assign retire1_insn = wb1_insn;
+  assign retire1_rd = wb1_rd_we ? wb1_rd_addr : 5'd0;
+  assign retire1_rd_data = wb1_rd_we ? wb1_rd_data : 32'd0;
 
 
   /* performance counters */
@@ -632,6 +908,7 @@ module core (
   end
 
   // count at WB: each cycle is exactly one of {instret, load_use, flush, fetch_empty}
+  // instret counts both lanes
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       cnt_cycle <= 32'd0;
@@ -645,7 +922,7 @@ module core (
       cnt_cycle <= cnt_cycle + 32'd1;
 
       if (wb_valid)
-        cnt_instret <= cnt_instret + 32'd1;
+        cnt_instret <= cnt_instret + 32'd1 + {31'd0, wb1_valid};
 
       else begin
         case (wb_loss)

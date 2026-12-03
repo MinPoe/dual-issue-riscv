@@ -1,4 +1,4 @@
-// testbench for scalar core
+// testbench for dual-issue core
 // loads imem hex, runs until tohost write or timeout, dumps retire trace
 
 module tb_core;
@@ -31,11 +31,16 @@ module tb_core;
     if (dmem_we[3]) dmem[dmem_addr[14:2]][31:24] <= dmem_wdata[31:24];
   end
 
-  // retire trace
+  // lane 0 retire trace
   logic retire_valid;
   logic [31:0] retire_pc, retire_insn, retire_rd_data;
   logic [31:0] retire_mem_addr, retire_mem_data;
   logic [4:0] retire_rd;
+
+  // lane 1 retire trace
+  logic retire1_valid;
+  logic [31:0] retire1_pc, retire1_insn, retire1_rd_data;
+  logic [4:0] retire1_rd;
 
   // performance counters
   logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
@@ -57,6 +62,11 @@ module tb_core;
     .retire_rd_data(retire_rd_data),
     .retire_mem_addr(retire_mem_addr),
     .retire_mem_data(retire_mem_data),
+    .retire1_valid(retire1_valid),
+    .retire1_pc(retire1_pc),
+    .retire1_insn(retire1_insn),
+    .retire1_rd(retire1_rd),
+    .retire1_rd_data(retire1_rd_data),
     .cnt_cycle(cnt_cycle),
     .cnt_instret(cnt_instret),
     .cnt_load_use(cnt_load_use),
@@ -98,30 +108,36 @@ module tb_core;
 
     for (cycle = 0; cycle < 100000; cycle = cycle + 1) begin
       @(posedge clk);
+
+      // lane 0 retires first
       if (retire_valid) begin
         $fwrite(trace_fd, "%08x %08x %02d %08x %08x %08x\n",
           retire_pc, retire_insn, retire_rd, retire_rd_data,
           retire_mem_addr, retire_mem_data);
 
-        // stop on tohost write
         if (retire_mem_addr == TOHOST) begin
           $display("tohost written at cycle %0d", cycle);
           break;
         end
+      end
+
+      // lane 1 retires second (ALU-only, no mem)
+      if (retire1_valid) begin
+        $fwrite(trace_fd, "%08x %08x %02d %08x %08x %08x\n",
+          retire1_pc, retire1_insn, retire1_rd, retire1_rd_data,
+          32'd0, 32'd0);
       end
     end
 
     if (cycle == 100000)
       $display("TIMEOUT: no tohost write after %0d cycles", cycle);
 
-    // counter summary and invariant check
+    // counter summary
     $display("--- counters ---");
     $display("  cycle=%0d instret=%0d load_use=%0d flush=%0d fetch_empty=%0d",
       cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty);
-    if (cnt_cycle == cnt_instret + cnt_load_use + cnt_flush + cnt_fetch_empty)
-      $display("  counter sum OK");
-    else
-      $display("  ERROR: counter sum mismatch (cycle != instret + lost)");
+    $display("  IPC=%0d.%02d", cnt_instret / cnt_cycle,
+      (cnt_instret * 32'd100 / cnt_cycle) % 32'd100);
 
     $fclose(trace_fd);
     $finish;

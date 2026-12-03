@@ -69,6 +69,9 @@ module top (
   logic retire_valid;
   logic [31:0] retire_pc, retire_insn, retire_rd_data, retire_mem_addr, retire_mem_data;
   logic [4:0] retire_rd;
+  logic retire1_valid;
+  logic [31:0] retire1_pc, retire1_insn, retire1_rd_data;
+  logic [4:0] retire1_rd;
   logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
 
   core u_core (
@@ -88,6 +91,11 @@ module top (
     .retire_rd_data(retire_rd_data),
     .retire_mem_addr(retire_mem_addr),
     .retire_mem_data(retire_mem_data),
+    .retire1_valid(retire1_valid),
+    .retire1_pc(retire1_pc),
+    .retire1_insn(retire1_insn),
+    .retire1_rd(retire1_rd),
+    .retire1_rd_data(retire1_rd_data),
     .cnt_cycle(cnt_cycle),
     .cnt_instret(cnt_instret),
     .cnt_load_use(cnt_load_use),
