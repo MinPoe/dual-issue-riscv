@@ -6,12 +6,15 @@ module tb_core;
   logic clk = 1'b0;
   logic rst_n = 1'b0;
 
-  // instruction memory (models M10K synchronous read)
-  logic [31:0] imem [0:8191];
-  logic [31:0] imem_addr, imem_rdata;
+  // instruction memory (banked even/odd for dual-issue fetch)
+  logic [31:0] imem_even [0:4095];
+  logic [31:0] imem_odd  [0:4095];
+  logic [31:0] imem_addr, imem_rdata_lo, imem_rdata_hi;
 
-  always_ff @(posedge clk)
-    imem_rdata <= imem[imem_addr[14:2]];
+  always_ff @(posedge clk) begin
+    imem_rdata_lo <= imem_even[imem_addr[14:3]];
+    imem_rdata_hi <= imem_odd[imem_addr[14:3]];
+  end
 
   // data memory
   logic [31:0] dmem [0:8191];
@@ -41,7 +44,8 @@ module tb_core;
     .clk(clk),
     .rst_n(rst_n),
     .imem_addr(imem_addr),
-    .imem_rdata(imem_rdata),
+    .imem_rdata_lo(imem_rdata_lo),
+    .imem_rdata_hi(imem_rdata_hi),
     .dmem_addr(dmem_addr),
     .dmem_wdata(dmem_wdata),
     .dmem_we(dmem_we),
@@ -76,7 +80,15 @@ module tb_core;
     if (!$value$plusargs("trace=%s", trace_file))
       trace_file = "rtl.trace";
 
-    $readmemh(hex_file, imem);
+    // load flat then split into even/odd banks
+    begin
+      logic [31:0] imem_flat [0:8191];
+      $readmemh(hex_file, imem_flat);
+      for (int i = 0; i < 4096; i++) begin
+        imem_even[i] = imem_flat[2*i];
+        imem_odd[i] = imem_flat[2*i + 1];
+      end
+    end
     trace_fd = $fopen(trace_file, "w");
 
     // hold reset for 2 cycles

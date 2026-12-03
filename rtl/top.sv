@@ -27,15 +27,25 @@ module top (
   assign rst_n = KEY[0] & locked;
 
 
-  /* instruction memory (M10K block RAM) */
+  /* instruction memory (banked M10K for dual-issue fetch) */
 
-  logic [31:0] imem_addr, imem_rdata;
-  logic [31:0] imem [0:8191];
+  logic [31:0] imem_addr, imem_rdata_lo, imem_rdata_hi;
+  logic [31:0] imem_even [0:4095];
+  logic [31:0] imem_odd  [0:4095];
 
-  initial $readmemh("program.hex", imem);
+  initial begin
+    logic [31:0] imem_flat [0:8191];
+    $readmemh("program.hex", imem_flat);
+    for (int i = 0; i < 4096; i++) begin
+      imem_even[i] = imem_flat[2*i];
+      imem_odd[i] = imem_flat[2*i + 1];
+    end
+  end
 
-  always_ff @(posedge clk)
-    imem_rdata <= imem[imem_addr[14:2]];
+  always_ff @(posedge clk) begin
+    imem_rdata_lo <= imem_even[imem_addr[14:3]];
+    imem_rdata_hi <= imem_odd[imem_addr[14:3]];
+  end
 
 
   /* data memory (LUT RAM, combinational read) */
@@ -65,7 +75,8 @@ module top (
     .clk(clk),
     .rst_n(rst_n),
     .imem_addr(imem_addr),
-    .imem_rdata(imem_rdata),
+    .imem_rdata_lo(imem_rdata_lo),
+    .imem_rdata_hi(imem_rdata_hi),
     .dmem_addr(dmem_addr),
     .dmem_wdata(dmem_wdata),
     .dmem_we(dmem_we),

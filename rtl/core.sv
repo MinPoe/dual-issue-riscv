@@ -1,15 +1,16 @@
-// scalar 5-stage RISC-V pipeline (RV32I)
+// 5-stage RISC-V pipeline (RV32I)
 // IF → ID → EX → MEM → WB
-// instruction memory is synchronous (M10K): address captured at posedge,
-// data available one cycle later
+// banked instruction memory (even/odd word) for dual-issue fetch
+// address captured at posedge, data available one cycle later
 
 module core (
   input logic clk,
   input logic rst_n,
 
-  // instruction memory
+  // instruction memory (banked: even/odd word of aligned pair)
   output logic [31:0] imem_addr,
-  input logic [31:0] imem_rdata,
+  input logic [31:0] imem_rdata_lo,
+  input logic [31:0] imem_rdata_hi,
 
   // data memory
   output logic [31:0] dmem_addr,
@@ -95,6 +96,10 @@ module core (
 
   /* ID stage: decode + register read */
 
+  // select instruction from banked pair based on PC alignment
+  logic [31:0] id_insn;
+  assign id_insn = if_pc[2] ? imem_rdata_hi : imem_rdata_lo;
+
   // instruction fields
   logic [6:0] id_opcode;
   logic [4:0] id_rd_addr;
@@ -103,25 +108,25 @@ module core (
   logic [2:0] id_funct3;
   logic [6:0] id_funct7;
 
-  assign id_opcode = imem_rdata[6:0];
-  assign id_rd_addr = imem_rdata[11:7];
-  assign id_rs1_addr = imem_rdata[19:15];
-  assign id_rs2_addr = imem_rdata[24:20];
-  assign id_funct3 = imem_rdata[14:12];
-  assign id_funct7 = imem_rdata[31:25];
+  assign id_opcode = id_insn[6:0];
+  assign id_rd_addr = id_insn[11:7];
+  assign id_rs1_addr = id_insn[19:15];
+  assign id_rs2_addr = id_insn[24:20];
+  assign id_funct3 = id_insn[14:12];
+  assign id_funct7 = id_insn[31:25];
 
   // immediate generation
   logic [31:0] id_imm;
 
   always_comb begin
     case (id_opcode)
-      OP_ALU_I, OP_LOAD, OP_JALR: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
-      OP_LUI, OP_AUIPC: id_imm = {imem_rdata[31:12], 12'd0};
-      OP_STORE: id_imm = {{20{imem_rdata[31]}}, imem_rdata[31:25], imem_rdata[11:7]};
-      OP_BRANCH: id_imm = {{20{imem_rdata[31]}}, imem_rdata[7], imem_rdata[30:25],
-                            imem_rdata[11:8], 1'b0};
-      OP_JAL: id_imm = {{12{imem_rdata[31]}}, imem_rdata[19:12], imem_rdata[20],
-                         imem_rdata[30:21], 1'b0};
+      OP_ALU_I, OP_LOAD, OP_JALR: id_imm = {{20{id_insn[31]}}, id_insn[31:20]};
+      OP_LUI, OP_AUIPC: id_imm = {id_insn[31:12], 12'd0};
+      OP_STORE: id_imm = {{20{id_insn[31]}}, id_insn[31:25], id_insn[11:7]};
+      OP_BRANCH: id_imm = {{20{id_insn[31]}}, id_insn[7], id_insn[30:25],
+                            id_insn[11:8], 1'b0};
+      OP_JAL: id_imm = {{12{id_insn[31]}}, id_insn[19:12], id_insn[20],
+                         id_insn[30:21], 1'b0};
       default: id_imm = 32'd0;
     endcase
   end
@@ -270,7 +275,7 @@ module core (
     else begin
       ex_valid <= if_valid;
       ex_pc <= if_pc;
-      ex_insn <= imem_rdata;
+      ex_insn <= id_insn;
       ex_rs1_addr <= rf_rs1_addr;
       ex_rs2_addr <= id_rs2_addr;
       ex_rs1_data <= id_rs1_fwd;
