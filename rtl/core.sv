@@ -52,53 +52,116 @@ module core (
   } alu_op_e;
 
 
-  /* IF stage */
+  /* fetch stage - pair-aligned, +8 per cycle */
 
   logic [31:0] fetch_pc;
-
-  // on stall, re-fetch the stalled instruction from if_pc
-  assign imem_addr = stall ? if_pc : fetch_pc;
+  logic fetch_stall;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)
       fetch_pc <= 32'h8000_0000;
 
     else if (flush)
-      fetch_pc <= ex_target;
+      fetch_pc <= {ex_target[31:3], 3'b000};
 
-    else if (!stall)
-      fetch_pc <= fetch_pc + 32'd4;
+    else if (!fetch_stall)
+      fetch_pc <= fetch_pc + 32'd8;
   end
 
+  assign imem_addr = fetch_pc;
 
-  /* IF/ID boundary */
+
+  /* IF: memory response tracking */
 
   logic if_valid;
   logic [31:0] if_pc;
+  logic if_skip_lo;
+  logic redirect_odd;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       if_valid <= 1'b0;
       if_pc <= 32'd0;
+      if_skip_lo <= 1'b0;
+      redirect_odd <= 1'b0;
     end
 
     else if (flush) begin
       if_valid <= 1'b0;
-      if_pc <= 32'd0;
+      if_skip_lo <= 1'b0;
+      redirect_odd <= ex_target[2];
     end
 
-    else if (!stall) begin
-      if_valid <= 1'b1;
+    else begin
+      if_valid <= !fetch_stall;
       if_pc <= fetch_pc;
+      if_skip_lo <= redirect_odd;
+      redirect_odd <= 1'b0;
+    end
+  end
+
+
+  /* fetch buffer - 4-entry circular FIFO */
+
+  logic [1:0] fb_head, fb_tail;
+  logic [2:0] fb_count;
+  logic [31:0] fb_pc [0:3];
+  logic [31:0] fb_insn [0:3];
+
+  // stall fetch when buffer won't have room for 2 entries next cycle
+  wire [2:0] fb_next_count = fb_count + {1'b0, push_cnt} - {2'd0, fb_pop};
+  assign fetch_stall = (fb_next_count >= 3'd3);
+
+  // issue from buffer head (scalar: 1 per cycle)
+  logic issue_valid;
+  logic [31:0] issue_pc, issue_insn;
+
+  assign issue_valid = (fb_count > 3'd0);
+  assign issue_pc = fb_pc[fb_head];
+  assign issue_insn = fb_insn[fb_head];
+
+  logic [1:0] push_cnt;
+  assign push_cnt = if_valid ? (if_skip_lo ? 2'd1 : 2'd2) : 2'd0;
+
+  logic fb_pop;
+  assign fb_pop = issue_valid && !stall;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n || flush) begin
+      fb_head <= 2'd0;
+      fb_tail <= 2'd0;
+      fb_count <= 3'd0;
+    end
+
+    else begin
+      if (if_valid) begin
+        if (!if_skip_lo) begin
+          fb_pc[fb_tail] <= if_pc;
+          fb_insn[fb_tail] <= imem_rdata_lo;
+          fb_pc[fb_tail + 2'd1] <= if_pc | 32'd4;
+          fb_insn[fb_tail + 2'd1] <= imem_rdata_hi;
+        end
+
+        else begin
+          fb_pc[fb_tail] <= if_pc | 32'd4;
+          fb_insn[fb_tail] <= imem_rdata_hi;
+        end
+
+        fb_tail <= fb_tail + push_cnt[1:0];
+      end
+
+      if (fb_pop)
+        fb_head <= fb_head + 2'd1;
+
+      fb_count <= fb_count + {1'b0, push_cnt} - {2'd0, fb_pop};
     end
   end
 
 
   /* ID stage: decode + register read */
 
-  // select instruction from banked pair based on PC alignment
   logic [31:0] id_insn;
-  assign id_insn = if_pc[2] ? imem_rdata_hi : imem_rdata_lo;
+  assign id_insn = issue_insn;
 
   // instruction fields
   logic [6:0] id_opcode;
@@ -172,7 +235,7 @@ module core (
   assign id_branch = (id_opcode == OP_BRANCH);
   assign id_jal = (id_opcode == OP_JAL);
   assign id_jalr = (id_opcode == OP_JALR);
-  assign id_rd_we = if_valid && id_rd_addr != 5'd0 &&
+  assign id_rd_we = issue_valid && id_rd_addr != 5'd0 &&
                     (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
                      id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
                      id_opcode == OP_LOAD ||
@@ -273,8 +336,8 @@ module core (
     end
 
     else begin
-      ex_valid <= if_valid;
-      ex_pc <= if_pc;
+      ex_valid <= issue_valid;
+      ex_pc <= issue_pc;
       ex_insn <= id_insn;
       ex_rs1_addr <= rf_rs1_addr;
       ex_rs2_addr <= id_rs2_addr;
@@ -540,7 +603,7 @@ module core (
       ex_loss <= LOSS_LOAD_USE;
     else if (flush || flush_recovery)
       ex_loss <= LOSS_FLUSH;
-    else if (!if_valid)
+    else if (!issue_valid)
       ex_loss <= LOSS_FETCH_EMPTY;
     else
       ex_loss <= LOSS_NONE;
