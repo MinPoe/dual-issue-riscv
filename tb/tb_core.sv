@@ -49,6 +49,7 @@ module tb_core;
   core u_core (
     .clk(clk),
     .rst_n(rst_n),
+    .halt(1'b0),
     .imem_addr(imem_addr),
     .imem_rdata_lo(imem_rdata_lo),
     .imem_rdata_hi(imem_rdata_hi),

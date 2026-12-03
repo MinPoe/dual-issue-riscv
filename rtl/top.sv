@@ -1,6 +1,6 @@
 // DE1-SoC top-level wrapper
-// KEY[0] = reset (active low), SW[1:0] selects counter on HEX display
-// LEDR[0] = PLL locked, LEDR[1] = core running
+// KEY[0] = reset (active low), SW[2:0] selects counter on HEX display
+// LEDR[0] = PLL locked, LEDR[1] = core running, LEDR[2] = halted
 
 module top (
   input  logic CLOCK_50,
@@ -24,23 +24,33 @@ module top (
     .locked(locked)
   );
 
+  /* halt: freeze core when program writes to tohost (0x80010000) */
+
+  logic halt;
+  logic core_rst_n;
+
+  assign core_rst_n = KEY[0] & locked;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      halt <= 1'b0;
+
+    else if (retire_valid && retire_mem_addr == 32'h8001_0000)
+      halt <= 1'b1;
+  end
+
   assign rst_n = KEY[0] & locked;
 
 
   /* instruction memory (banked M10K for dual-issue fetch) */
+  // split into even/odd hex files so Quartus can infer M10K directly
 
   logic [31:0] imem_addr, imem_rdata_lo, imem_rdata_hi;
   logic [31:0] imem_even [0:4095];
   logic [31:0] imem_odd  [0:4095];
 
-  initial begin
-    logic [31:0] imem_flat [0:8191];
-    $readmemh("program.hex", imem_flat);
-    for (int i = 0; i < 4096; i++) begin
-      imem_even[i] = imem_flat[2*i];
-      imem_odd[i] = imem_flat[2*i + 1];
-    end
-  end
+  initial $readmemh("program_even.hex", imem_even);
+  initial $readmemh("program_odd.hex", imem_odd);
 
   always_ff @(posedge clk) begin
     imem_rdata_lo <= imem_even[imem_addr[14:3]];
@@ -77,7 +87,8 @@ module top (
 
   core u_core (
     .clk(clk),
-    .rst_n(rst_n),
+    .rst_n(core_rst_n),
+    .halt(halt),
     .imem_addr(imem_addr),
     .imem_rdata_lo(imem_rdata_lo),
     .imem_rdata_hi(imem_rdata_hi),
@@ -136,6 +147,7 @@ module top (
 
   assign LEDR[0] = locked;
   assign LEDR[1] = retire_valid;
-  assign LEDR[9:2] = 8'd0;
+  assign LEDR[2] = halt;
+  assign LEDR[9:3] = 7'd0;
 
 endmodule

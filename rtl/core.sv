@@ -6,6 +6,7 @@
 module core (
   input logic clk,
   input logic rst_n,
+  input logic halt,
 
   // instruction memory (banked: even/odd word of aligned pair)
   output logic [31:0] imem_addr,
@@ -73,7 +74,7 @@ module core (
     else if (flush)
       fetch_pc <= {ex_target[31:3], 3'b000};
 
-    else if (!fetch_stall)
+    else if (!fetch_stall && !halt)
       fetch_pc <= fetch_pc + 32'd8;
   end
 
@@ -134,7 +135,7 @@ module core (
   logic issue_valid;
   logic [31:0] issue_pc, issue_insn;
 
-  assign issue_valid = (fb_count > 3'd0);
+  assign issue_valid = (fb_count > 3'd0) && !halt;
   assign issue_pc = fb_pc[fb_head];
   assign issue_insn = fb_insn[fb_head];
 
@@ -147,7 +148,13 @@ module core (
   assign issue_insn_1 = fb_insn[fb_head + 2'd1];
 
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n || flush) begin
+    if (!rst_n) begin
+      fb_head <= 2'd0;
+      fb_tail <= 2'd0;
+      fb_count <= 3'd0;
+    end
+
+    else if (flush) begin
       fb_head <= 2'd0;
       fb_tail <= 2'd0;
       fb_count <= 3'd0;
@@ -1049,7 +1056,7 @@ module core (
       cnt_pair_hazard <= 32'd0;
     end
 
-    else begin
+    else if (!halt) begin
       cnt_cycle <= cnt_cycle + 32'd1;
 
       if (wb_valid) begin
