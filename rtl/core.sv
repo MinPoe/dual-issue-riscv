@@ -254,11 +254,20 @@ module core (
   assign id_branch = (id_opcode == OP_BRANCH);
   assign id_jal = (id_opcode == OP_JAL);
   assign id_jalr = (id_opcode == OP_JALR);
+  `ifdef BUG_X0_WRITE
+  // bug: missing x0 guard, allows writes to x0
+  assign id_rd_we = issue_valid &&
+                    (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
+                     id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
+                     id_opcode == OP_LOAD ||
+                     id_opcode == OP_JAL || id_opcode == OP_JALR);
+  `else
   assign id_rd_we = issue_valid && id_rd_addr != 5'd0 &&
                     (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
                      id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
                      id_opcode == OP_LOAD ||
                      id_opcode == OP_JAL || id_opcode == OP_JALR);
+  `endif
 
 
   /* lane 1 ID: decode (ALU-only subset) */
@@ -340,10 +349,27 @@ module core (
                       (ex_rd_addr == rf_rs1b_addr || ex_rd_addr == id1_rs2_addr);
 
   logic can_dual_issue;
+
+  `ifdef BUG_NO_PAIR_RAW
+  // bug: missing RAW check
+  assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
+                          id1_alu_only &&
+                          !(id_branch || id_jal || id_jalr) &&
+                          !waw_hazard && !load_use_1;
+
+  `elsif BUG_NO_PAIR_WAW
+  // bug: missing WAW check
+  assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
+                          id1_alu_only &&
+                          !(id_branch || id_jal || id_jalr) &&
+                          !raw_hazard && !load_use_1;
+
+  `else
   assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
                           id1_alu_only &&
                           !(id_branch || id_jal || id_jalr) &&
                           !raw_hazard && !waw_hazard && !load_use_1;
+  `endif
 
 
   /* register file */
@@ -391,6 +417,33 @@ module core (
     id_rs1_fwd = id_rs1_data;
     id_rs2_fwd = id_rs2_data;
 
+    `ifdef BUG_FWD_PRI
+    // bug: EX before MEM, so MEM overwrites EX (wrong priority)
+    // EX0→ID0
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+    if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
+      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+
+    // MEM0→ID0
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = mem_rd_data;
+    if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == id_rs2_addr)
+      id_rs2_fwd = mem_rd_data;
+
+    // MEM1→ID0
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = mem1_rd_data;
+    if (mem1_rd_we && mem1_rd_addr != 5'd0 && mem1_rd_addr == id_rs2_addr)
+      id_rs2_fwd = mem1_rd_data;
+
+    // EX1→ID0
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1_addr)
+      id_rs1_fwd = ex1_alu_result;
+    if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == id_rs2_addr)
+      id_rs2_fwd = ex1_alu_result;
+
+    `else
     // MEM0→ID0
     if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
       id_rs1_fwd = mem_rd_data;
@@ -410,10 +463,15 @@ module core (
       id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
 
     // EX1→ID0 (highest priority, youngest in-flight)
+    `ifdef BUG_CROSS_FWD
+    // bug: cross-lane forwarding disabled
+    `else
     if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1_addr)
       id_rs1_fwd = ex1_alu_result;
     if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == id_rs2_addr)
       id_rs2_fwd = ex1_alu_result;
+    `endif
+    `endif
   end
 
   // lane 1 forwarding (same priority chain)
@@ -482,6 +540,18 @@ module core (
       ex_jalr <= 1'b0;
     end
 
+    `ifdef BUG_STALL_BUBBLE
+    // bug: stall bubble doesn't clear rd_we, so stalled insn writes garbage
+    else if (stall || flush) begin
+      ex_valid <= 1'b0;
+      ex_load <= 1'b0;
+      ex_store <= 1'b0;
+      ex_branch <= 1'b0;
+      ex_jal <= 1'b0;
+      ex_jalr <= 1'b0;
+    end
+
+    `else
     else if (stall || flush) begin
       // insert bubble
       ex_valid <= 1'b0;
@@ -492,6 +562,7 @@ module core (
       ex_jal <= 1'b0;
       ex_jalr <= 1'b0;
     end
+    `endif
 
     else begin
       ex_valid <= issue_valid;
@@ -534,10 +605,18 @@ module core (
       ex1_rd_we <= 1'b0;
     end
 
+    `ifdef BUG_FLUSH_LANE1
+    // bug: flush doesn't kill lane 1 EX
+    else if (stall) begin
+      ex1_valid <= 1'b0;
+      ex1_rd_we <= 1'b0;
+    end
+    `else
     else if (stall || flush) begin
       ex1_valid <= 1'b0;
       ex1_rd_we <= 1'b0;
     end
+    `endif
 
     else begin
       ex1_valid <= issue_valid_1;
@@ -611,7 +690,11 @@ module core (
 
   always_comb begin
     case (ex_funct3)
+      `ifdef BUG_BRANCH_BEQ
+      3'b000: ex_branch_taken = (ex_rs1_data != ex_rs2_data); // bug: inverted
+      `else
       3'b000: ex_branch_taken = (ex_rs1_data == ex_rs2_data); // BEQ
+      `endif
       3'b001: ex_branch_taken = (ex_rs1_data != ex_rs2_data); // BNE
       3'b100: ex_branch_taken = ($signed(ex_rs1_data) < $signed(ex_rs2_data)); // BLT
       3'b101: ex_branch_taken = ($signed(ex_rs1_data) >= $signed(ex_rs2_data)); // BGE
@@ -633,7 +716,12 @@ module core (
 
   // JAL/JALR write pc+4 to rd
   logic [31:0] ex_link_pc;
+  `ifdef BUG_LINK_PC
+  // bug: link register gets pc instead of pc+4
+  assign ex_link_pc = ex_pc;
+  `else
   assign ex_link_pc = ex_pc + 32'd4;
+  `endif
 
 
   /* lane 0 EX/MEM register */
@@ -730,12 +818,23 @@ module core (
   always_comb begin
     case (mem_funct3)
       3'b000: begin // LB
+        `ifdef BUG_LOAD_SIGN
+        // bug: sign-extend from bit 6 instead of bit 7
+        case (mem_addr[1:0])
+          2'd0: mem_load_data = {{24{dmem_rdata[6]}}, dmem_rdata[7:0]};
+          2'd1: mem_load_data = {{24{dmem_rdata[14]}}, dmem_rdata[15:8]};
+          2'd2: mem_load_data = {{24{dmem_rdata[22]}}, dmem_rdata[23:16]};
+          2'd3: mem_load_data = {{24{dmem_rdata[30]}}, dmem_rdata[31:24]};
+        endcase
+
+        `else
         case (mem_addr[1:0])
           2'd0: mem_load_data = {{24{dmem_rdata[7]}}, dmem_rdata[7:0]};
           2'd1: mem_load_data = {{24{dmem_rdata[15]}}, dmem_rdata[15:8]};
           2'd2: mem_load_data = {{24{dmem_rdata[23]}}, dmem_rdata[23:16]};
           2'd3: mem_load_data = {{24{dmem_rdata[31]}}, dmem_rdata[31:24]};
         endcase
+        `endif
       end
 
       3'b001: begin // LH
