@@ -42,7 +42,8 @@ module core (
   output logic [31:0] cnt_flush,
   output logic [31:0] cnt_fetch_empty,
   output logic [31:0] cnt_dual,
-  output logic [31:0] cnt_pair_hazard
+  output logic [31:0] cnt_pair_hazard,
+  output logic [31:0] cnt_div_stall
 );
 
   // RV32I opcodes
@@ -74,7 +75,7 @@ module core (
     else if (flush)
       fetch_pc <= {ex_target[31:3], 3'b000};
 
-    else if (!fetch_stall && !halt)
+    else if (!fetch_stall && !halt && !div_stall)
       fetch_pc <= fetch_pc + 32'd8;
   end
 
@@ -102,6 +103,10 @@ module core (
       redirect_odd <= ex_target[2];
     end
 
+    else if (div_stall) begin
+      if_valid <= 1'b0;
+    end
+
     else begin
       if_valid <= !fetch_stall;
       if_pc <= fetch_pc;
@@ -120,7 +125,7 @@ module core (
 
   // pop 1 or 2 entries depending on dual-issue
   logic [1:0] pop_cnt;
-  assign pop_cnt = stall ? 2'd0 :
+  assign pop_cnt = (stall || div_stall) ? 2'd0 :
                    issue_valid_1 ? 2'd2 :
                    issue_valid ? 2'd1 : 2'd0;
 
@@ -249,6 +254,7 @@ module core (
   logic id_rd_we;
 
   logic id_mul;
+  logic id_div;
   logic id_load;
   logic id_store;
   logic id_branch;
@@ -257,7 +263,8 @@ module core (
 
   assign id_use_imm = (id_opcode != OP_ALU_R && id_opcode != OP_BRANCH);
   assign id_use_pc = (id_opcode == OP_AUIPC);
-  assign id_mul = (id_opcode == OP_ALU_R && id_funct7 == 7'b0000001 && id_funct3[2] == 1'b0);
+  assign id_mul = (id_opcode == OP_ALU_R && id_funct7 == 7'b0000001 && !id_funct3[2]);
+  assign id_div = (id_opcode == OP_ALU_R && id_funct7 == 7'b0000001 && id_funct3[2]);
   assign id_load = (id_opcode == OP_LOAD);
   assign id_store = (id_opcode == OP_STORE);
   assign id_branch = (id_opcode == OP_BRANCH);
@@ -533,6 +540,7 @@ module core (
   logic [4:0] ex_rd_addr;
   logic ex_rd_we;
   logic ex_mul;
+  logic ex_div;
   logic ex_load;
   logic ex_store;
   logic ex_branch;
@@ -545,6 +553,7 @@ module core (
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
       ex_mul <= 1'b0;
+      ex_div <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -557,6 +566,7 @@ module core (
     else if (stall || flush) begin
       ex_valid <= 1'b0;
       ex_mul <= 1'b0;
+      ex_div <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -565,11 +575,16 @@ module core (
     end
 
     `else
+    else if (div_stall) begin
+      // hold EX contents while divider computes
+    end
+
     else if (stall || flush) begin
       // insert bubble
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
       ex_mul <= 1'b0;
+      ex_div <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -593,6 +608,7 @@ module core (
       ex_rd_addr <= id_rd_addr;
       ex_rd_we <= id_rd_we;
       ex_mul <= id_mul;
+      ex_div <= id_div;
       ex_load <= id_load;
       ex_store <= id_store;
       ex_branch <= id_branch;
@@ -627,6 +643,10 @@ module core (
       ex1_rd_we <= 1'b0;
     end
     `else
+    else if (div_stall) begin
+      // hold lane 1 EX contents while divider computes
+    end
+
     else if (stall || flush) begin
       ex1_valid <= 1'b0;
       ex1_rd_we <= 1'b0;
@@ -697,9 +717,123 @@ module core (
   assign ex_mul_result = (ex_funct3[2:0] == 3'b000) ? ex_mul_product[31:0]
                                                      : ex_mul_product[63:32];
 
+  /* lane 0 EX: iterative divider */
+  // 32-cycle restoring division, handles signed/unsigned and edge cases
+  // DIV=100, DIVU=101, REM=110, REMU=111
+
+  logic div_stall;
+  logic div_busy, div_done;
+  logic [4:0] div_count;
+  logic [31:0] div_quot, div_rem;
+  logic [32:0] div_acc;  // 33-bit for subtraction sign check
+  logic [31:0] div_dsor;
+  logic [31:0] div_dividend;
+  logic div_neg_quot, div_neg_rem;
+  logic div_by_zero;
+
+  wire div_start = ex_valid && ex_div && !div_busy && !div_done;
+
+  // trial subtraction
+  wire [32:0] div_shifted = {div_acc[31:0], div_dividend[31]};
+  wire [32:0] div_trial = div_shifted - {1'b0, div_dsor};
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      div_done <= 1'b0;
+    else
+      div_done <= div_busy && (div_count == 5'd0);
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      div_busy <= 1'b0;
+      div_count <= 5'd0;
+    end
+
+    else if (div_start) begin
+      div_busy <= 1'b1;
+      div_count <= 5'd31;
+      div_by_zero <= (ex_rs2_data == 32'd0);
+
+      if (ex_funct3[0]) begin
+        // unsigned (DIVU, REMU)
+        div_dividend <= ex_rs1_data;
+        div_dsor <= ex_rs2_data;
+        div_neg_quot <= 1'b0;
+        div_neg_rem <= 1'b0;
+      end
+
+      else begin
+        // signed (DIV, REM) - work with magnitudes
+        div_dividend <= ex_rs1_data[31] ? (~ex_rs1_data + 32'd1) : ex_rs1_data;
+        div_dsor <= ex_rs2_data[31] ? (~ex_rs2_data + 32'd1) : ex_rs2_data;
+        div_neg_quot <= ex_rs1_data[31] ^ ex_rs2_data[31];
+        div_neg_rem <= ex_rs1_data[31];
+      end
+
+      div_acc <= 33'd0;
+      div_quot <= 32'd0;
+    end
+
+    else if (div_busy) begin
+      // restoring division step
+      div_dividend <= {div_dividend[30:0], 1'b0};
+
+      if (!div_trial[32]) begin
+        // trial >= 0: accept subtraction
+        div_acc <= div_trial;
+        div_quot <= {div_quot[30:0], 1'b1};
+      end
+
+      else begin
+        // trial < 0: restore
+        div_acc <= div_shifted;
+        div_quot <= {div_quot[30:0], 1'b0};
+      end
+
+      if (div_count == 5'd0) begin
+        div_busy <= 1'b0;
+        div_rem <= !div_trial[32] ? div_trial[31:0] : div_shifted[31:0];
+      end
+
+      else begin
+        div_count <= div_count - 5'd1;
+      end
+    end
+  end
+
+  // select quotient or remainder, apply sign correction and edge cases
+  logic [31:0] div_result;
+
+  always_comb begin
+    if (div_by_zero) begin
+      // RISC-V spec: div by zero returns all-ones for quot, dividend for rem
+      div_result = ex_funct3[1] ? ex_rs1_data : 32'hFFFF_FFFF;
+    end
+
+    else if (!ex_funct3[0] && ex_rs1_data == 32'h8000_0000 &&
+             ex_rs2_data == 32'hFFFF_FFFF) begin
+      // signed overflow: INT_MIN / -1
+      div_result = ex_funct3[1] ? 32'd0 : 32'h8000_0000;
+    end
+
+    else if (ex_funct3[1]) begin
+      // REM/REMU
+      div_result = div_neg_rem ? (~div_rem + 32'd1) : div_rem;
+    end
+
+    else begin
+      // DIV/DIVU
+      div_result = div_neg_quot ? (~div_quot + 32'd1) : div_quot;
+    end
+  end
+
+  assign div_stall = div_busy || div_start;
+
   // combined EX result for forwarding and writeback
   logic [31:0] ex_result;
-  assign ex_result = ex_mul ? ex_mul_result : ex_alu_result;
+  assign ex_result = ex_div ? div_result :
+                     ex_mul ? ex_mul_result : ex_alu_result;
 
 
   /* lane 1 EX: ALU */
@@ -789,6 +923,14 @@ module core (
       mem_store <= 1'b0;
     end
 
+    else if (div_stall) begin
+      // bubble MEM while divider computes
+      mem_valid <= 1'b0;
+      mem_rd_we <= 1'b0;
+      mem_load <= 1'b0;
+      mem_store <= 1'b0;
+    end
+
     else begin
       mem_valid <= ex_valid;
       mem_pc <= ex_pc;
@@ -818,6 +960,11 @@ module core (
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
+      mem1_valid <= 1'b0;
+      mem1_rd_we <= 1'b0;
+    end
+
+    else if (div_stall) begin
       mem1_valid <= 1'b0;
       mem1_rd_we <= 1'b0;
     end
@@ -1004,8 +1151,8 @@ module core (
   // every cycle is either a retired insn or a lost slot
   // tag each bubble at EX entry with the cause, pipeline to WB
 
-  typedef enum logic [1:0] {
-    LOSS_NONE, LOSS_FETCH_EMPTY, LOSS_LOAD_USE, LOSS_FLUSH
+  typedef enum logic [2:0] {
+    LOSS_NONE, LOSS_FETCH_EMPTY, LOSS_LOAD_USE, LOSS_FLUSH, LOSS_DIV
   } loss_e;
 
   // flush kills IF and ID, so the cycle after flush also produces a bubble
@@ -1026,6 +1173,8 @@ module core (
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)
       ex_loss <= LOSS_NONE;
+    else if (div_stall)
+      ex_loss <= LOSS_NONE;
     else if (stall)
       ex_loss <= LOSS_LOAD_USE;
     else if (flush || flush_recovery)
@@ -1037,6 +1186,7 @@ module core (
   end
 
   // pipeline loss tag through MEM and WB
+  // integrated with main pipeline so div_stall bubbling stays in sync
   loss_e mem_loss, wb_loss;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -1046,7 +1196,7 @@ module core (
     end
 
     else begin
-      mem_loss <= ex_loss;
+      mem_loss <= div_stall ? LOSS_DIV : ex_loss;
       wb_loss <= mem_loss;
     end
   end
@@ -1059,7 +1209,7 @@ module core (
     if (!rst_n)
       ex1_pair_hazard <= 1'b0;
 
-    else if (stall || flush || flush_recovery || !issue_valid)
+    else if (div_stall || stall || flush || flush_recovery || !issue_valid)
       ex1_pair_hazard <= 1'b0;  // lane 0 didn't issue, so lane 1 loss is same cause
 
     else
@@ -1073,7 +1223,7 @@ module core (
     end
 
     else begin
-      mem1_pair_hazard <= ex1_pair_hazard;
+      mem1_pair_hazard <= div_done ? 1'b1 : div_stall ? 1'b0 : ex1_pair_hazard;
       wb1_pair_hazard <= mem1_pair_hazard;
     end
   end
@@ -1090,6 +1240,7 @@ module core (
       cnt_fetch_empty <= 32'd0;
       cnt_dual <= 32'd0;
       cnt_pair_hazard <= 32'd0;
+      cnt_div_stall <= 32'd0;
     end
 
     else if (!halt) begin
@@ -1105,11 +1256,12 @@ module core (
         case (wb_loss)
           LOSS_LOAD_USE: cnt_load_use <= cnt_load_use + 32'd1;
           LOSS_FLUSH: cnt_flush <= cnt_flush + 32'd1;
+          LOSS_DIV: cnt_div_stall <= cnt_div_stall + 32'd1;
           default: cnt_fetch_empty <= cnt_fetch_empty + 32'd1;
         endcase
       end
 
-      if (wb1_pair_hazard)
+      if (wb_valid && !wb1_valid && wb1_pair_hazard)
         cnt_pair_hazard <= cnt_pair_hazard + 32'd1;
     end
   end

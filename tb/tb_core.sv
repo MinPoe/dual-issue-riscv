@@ -44,7 +44,7 @@ module tb_core;
 
   // performance counters
   logic [31:0] cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty;
-  logic [31:0] cnt_dual, cnt_pair_hazard;
+  logic [31:0] cnt_dual, cnt_pair_hazard, cnt_div_stall;
 
   core u_core (
     .clk(clk),
@@ -75,7 +75,8 @@ module tb_core;
     .cnt_flush(cnt_flush),
     .cnt_fetch_empty(cnt_fetch_empty),
     .cnt_dual(cnt_dual),
-    .cnt_pair_hazard(cnt_pair_hazard)
+    .cnt_pair_hazard(cnt_pair_hazard),
+    .cnt_div_stall(cnt_div_stall)
   );
 
   localparam TOHOST = 32'h8001_0000;
@@ -140,7 +141,7 @@ module tb_core;
     $display("--- counters ---");
     $display("  cycle=%0d instret=%0d load_use=%0d flush=%0d fetch_empty=%0d",
       cnt_cycle, cnt_instret, cnt_load_use, cnt_flush, cnt_fetch_empty);
-    $display("  dual=%0d pair_hazard=%0d", cnt_dual, cnt_pair_hazard);
+    $display("  dual=%0d pair_hazard=%0d div_stall=%0d", cnt_dual, cnt_pair_hazard, cnt_div_stall);
     $display("  IPC=%0d.%02d", cnt_instret / cnt_cycle,
       (cnt_instret * 32'd100 / cnt_cycle) % 32'd100);
 

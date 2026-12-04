@@ -20,7 +20,7 @@ SIM = /tmp/dual-issue-build/sim_core
 
 ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
-TESTS = alu loadstore branch dual mul
+TESTS = alu loadstore branch dual mul div
 
 .PHONY: all clean sim-build lint check-all regress
 

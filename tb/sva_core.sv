@@ -58,7 +58,8 @@ module sva_core (
   input logic [31:0] cnt_flush,
   input logic [31:0] cnt_fetch_empty,
   input logic [31:0] cnt_dual,
-  input logic [31:0] cnt_pair_hazard
+  input logic [31:0] cnt_pair_hazard,
+  input logic [31:0] cnt_div_stall
 );
 
   // x0 never carries a nonzero value out of the pipeline (lane 0)
@@ -158,8 +159,8 @@ module sva_core (
   // when lane 0 issues but lane 1 can't, pair_hazard accounts for the lane 1 slot
 
   a_counter_sum: assert property (@(posedge clk) disable iff (!rst_n)
-    cnt_instret + 32'd2 * (cnt_load_use + cnt_flush + cnt_fetch_empty) + cnt_pair_hazard
-    == cnt_cycle * 32'd2
+    cnt_instret + 32'd2 * (cnt_load_use + cnt_flush + cnt_fetch_empty + cnt_div_stall)
+    + cnt_pair_hazard == cnt_cycle * 32'd2
   ) else $error("SVA: counter sum check failed");
 
 
@@ -294,5 +295,6 @@ bind core sva_core u_sva (
   .cnt_flush(cnt_flush),
   .cnt_fetch_empty(cnt_fetch_empty),
   .cnt_dual(cnt_dual),
-  .cnt_pair_hazard(cnt_pair_hazard)
+  .cnt_pair_hazard(cnt_pair_hazard),
+  .cnt_div_stall(cnt_div_stall)
 );
