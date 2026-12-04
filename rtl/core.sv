@@ -248,6 +248,7 @@ module core (
   logic id_use_pc;
   logic id_rd_we;
 
+  logic id_mul;
   logic id_load;
   logic id_store;
   logic id_branch;
@@ -256,6 +257,7 @@ module core (
 
   assign id_use_imm = (id_opcode != OP_ALU_R && id_opcode != OP_BRANCH);
   assign id_use_pc = (id_opcode == OP_AUIPC);
+  assign id_mul = (id_opcode == OP_ALU_R && id_funct7 == 7'b0000001 && id_funct3[2] == 1'b0);
   assign id_load = (id_opcode == OP_LOAD);
   assign id_store = (id_opcode == OP_STORE);
   assign id_branch = (id_opcode == OP_BRANCH);
@@ -337,7 +339,8 @@ module core (
   // lane 1 is ALU-only, never paired with branches/jumps
 
   logic id1_alu_only;
-  assign id1_alu_only = (id1_opcode == OP_ALU_R || id1_opcode == OP_ALU_I ||
+  assign id1_alu_only = ((id1_opcode == OP_ALU_R && id1_funct7 != 7'b0000001) ||
+                         id1_opcode == OP_ALU_I ||
                          id1_opcode == OP_LUI || id1_opcode == OP_AUIPC);
 
   // RAW: lane 0 writes rd that lane 1 reads
@@ -428,9 +431,9 @@ module core (
     // bug: EX before MEM, so MEM overwrites EX (wrong priority)
     // EX0→ID0
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
-      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
-      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
 
     // MEM0→ID0
     if (mem_rd_we && mem_rd_addr != 5'd0 && mem_rd_addr == rf_rs1_addr)
@@ -465,9 +468,9 @@ module core (
 
     // EX0→ID0
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1_addr)
-      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id_rs2_addr)
-      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
 
     // EX1→ID0 (highest priority, youngest in-flight)
     `ifdef BUG_CROSS_FWD
@@ -502,9 +505,9 @@ module core (
 
     // EX0→ID1
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == rf_rs1b_addr)
-      id1_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id1_rs1_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
     if (ex_rd_we && ex_rd_addr != 5'd0 && ex_rd_addr == id1_rs2_addr)
-      id1_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      id1_rs2_fwd = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
 
     // EX1→ID1
     if (ex1_rd_we && ex1_rd_addr != 5'd0 && ex1_rd_addr == rf_rs1b_addr)
@@ -529,6 +532,7 @@ module core (
   logic ex_use_pc;
   logic [4:0] ex_rd_addr;
   logic ex_rd_we;
+  logic ex_mul;
   logic ex_load;
   logic ex_store;
   logic ex_branch;
@@ -540,6 +544,7 @@ module core (
     if (!rst_n) begin
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_mul <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -551,6 +556,7 @@ module core (
     // bug: stall bubble doesn't clear rd_we, so stalled insn writes garbage
     else if (stall || flush) begin
       ex_valid <= 1'b0;
+      ex_mul <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -563,6 +569,7 @@ module core (
       // insert bubble
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_mul <= 1'b0;
       ex_load <= 1'b0;
       ex_store <= 1'b0;
       ex_branch <= 1'b0;
@@ -585,6 +592,7 @@ module core (
       ex_use_pc <= id_use_pc;
       ex_rd_addr <= id_rd_addr;
       ex_rd_we <= id_rd_we;
+      ex_mul <= id_mul;
       ex_load <= id_load;
       ex_store <= id_store;
       ex_branch <= id_branch;
@@ -664,6 +672,34 @@ module core (
       default: ex_alu_result = 32'd0;
     endcase
   end
+
+
+  /* lane 0 EX: multiplier */
+  // 64-bit product, funct3 selects which 32 bits
+  // MUL=000 (lo), MULH=001 (hi ss), MULHSU=010 (hi su), MULHU=011 (hi uu)
+
+  logic [63:0] ex_mul_product;
+  logic [31:0] ex_mul_result;
+
+  always_comb begin
+    case (ex_funct3[1:0])
+      2'b00: ex_mul_product = $signed({{32{ex_rs1_data[31]}}, ex_rs1_data})
+                            * $signed({{32{ex_rs2_data[31]}}, ex_rs2_data});
+      2'b01: ex_mul_product = $signed({{32{ex_rs1_data[31]}}, ex_rs1_data})
+                            * $signed({{32{ex_rs2_data[31]}}, ex_rs2_data});
+      2'b10: ex_mul_product = $signed({{32{ex_rs1_data[31]}}, ex_rs1_data})
+                            * $signed({32'd0, ex_rs2_data});
+      2'b11: ex_mul_product = {32'd0, ex_rs1_data} * {32'd0, ex_rs2_data};
+      default: ex_mul_product = 64'd0;
+    endcase
+  end
+
+  assign ex_mul_result = (ex_funct3[2:0] == 3'b000) ? ex_mul_product[31:0]
+                                                     : ex_mul_product[63:32];
+
+  // combined EX result for forwarding and writeback
+  logic [31:0] ex_result;
+  assign ex_result = ex_mul ? ex_mul_result : ex_alu_result;
 
 
   /* lane 1 EX: ALU */
@@ -759,7 +795,7 @@ module core (
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
       mem_rd_we <= ex_rd_we;
-      mem_alu_result <= (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+      mem_alu_result <= (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
       mem_load <= ex_load;
       mem_store <= ex_store;
       mem_funct3 <= ex_funct3;

@@ -19,7 +19,7 @@ module sva_core (
   // forwarding signals
   input logic ex_rd_we,
   input logic [4:0] ex_rd_addr,
-  input logic [31:0] ex_alu_result,
+  input logic [31:0] ex_result,
   input logic [31:0] ex_link_pc,
   input logic ex_jal,
   input logic ex_jalr,
@@ -123,7 +123,7 @@ module sva_core (
   /* forwarding priority: EX1 > EX0 > MEM when all match */
 
   logic [31:0] ex_fwd_val;
-  assign ex_fwd_val = (ex_jal || ex_jalr) ? ex_link_pc : ex_alu_result;
+  assign ex_fwd_val = (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
 
   // rs1: if EX0 and MEM both forward (and EX1 does not), EX0 must win
   a_fwd_pri_rs1: assert property (@(posedge clk) disable iff (!rst_n)
@@ -259,7 +259,7 @@ bind core sva_core u_sva (
   .retire1_rd_data(retire1_rd_data),
   .ex_rd_we(ex_rd_we),
   .ex_rd_addr(ex_rd_addr),
-  .ex_alu_result(ex_alu_result),
+  .ex_result(ex_result),
   .ex_link_pc(ex_link_pc),
   .ex_jal(ex_jal),
   .ex_jalr(ex_jalr),
