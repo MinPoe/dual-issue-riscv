@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""random RV32I instruction generator for lockstep regression"""
+"""random RV32IM instruction generator for lockstep regression"""
 
 import argparse, random, sys
 from pathlib import Path
@@ -56,16 +56,27 @@ def gen_store():
     w = {'sw': 4, 'sh': 2, 'sb': 1}[op]
     return f'  {op} {rx()}, {store_off(w)}(x{BASE})'
 
+def gen_mul():
+    op = random.choice(['mul', 'mulh', 'mulhsu', 'mulhu'])
+    return f'  {op} {rx()}, {rx()}, {rx()}'
+
+def gen_div():
+    # rs2 may be zero - that is a valid edge case (result defined by spec)
+    op = random.choice(['div', 'divu', 'rem', 'remu'])
+    return f'  {op} {rx()}, {rx()}, {rx()}'
+
 
 WEIGHTS = {
-    'balanced': {'alu_r': 25, 'alu_i': 20, 'shift': 10, 'lui': 5,
-                 'load': 15, 'store': 10, 'branch': 15},
-    'alu':      {'alu_r': 35, 'alu_i': 30, 'shift': 15, 'lui': 10,
-                 'load': 3, 'store': 2, 'branch': 5},
+    'balanced': {'alu_r': 20, 'alu_i': 15, 'shift': 8, 'lui': 5,
+                 'load': 12, 'store': 8, 'branch': 12, 'mul': 10, 'div': 10},
+    'alu':      {'alu_r': 30, 'alu_i': 25, 'shift': 15, 'lui': 10,
+                 'load': 3, 'store': 2, 'branch': 5, 'mul': 5, 'div': 5},
     'load':     {'alu_r': 10, 'alu_i': 10, 'shift': 5, 'lui': 2,
-                 'load': 35, 'store': 25, 'branch': 13},
-    'branch':   {'alu_r': 15, 'alu_i': 10, 'shift': 5, 'lui': 2,
-                 'load': 5, 'store': 3, 'branch': 60},
+                 'load': 30, 'store': 20, 'branch': 10, 'mul': 7, 'div': 6},
+    'branch':   {'alu_r': 12, 'alu_i': 8, 'shift': 5, 'lui': 2,
+                 'load': 5, 'store': 3, 'branch': 50, 'mul': 8, 'div': 7},
+    'muldiv':   {'alu_r': 10, 'alu_i': 10, 'shift': 5, 'lui': 2,
+                 'load': 5, 'store': 3, 'branch': 5, 'mul': 30, 'div': 30},
 }
 
 GENERATORS = {
@@ -75,6 +86,8 @@ GENERATORS = {
     'lui': gen_lui,
     'load': gen_load,
     'store': gen_store,
+    'mul': gen_mul,
+    'div': gen_div,
 }
 
 

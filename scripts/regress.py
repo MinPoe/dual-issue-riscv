@@ -13,7 +13,7 @@ LINK = ROOT / 'tests' / 'link.ld'
 PREFIX = os.environ.get('PREFIX', 'riscv64-unknown-elf-')
 CC = PREFIX + 'gcc'
 OBJCOPY = PREFIX + 'objcopy'
-SPIKE = 'spike --isa=rv32i -m0x80000000:0x20000'
+SPIKE = 'spike --isa=rv32im_zicsr -m0x80000000:0x20000'
 SIM = '/tmp/dual-issue-build/sim_core'
 
 
@@ -36,7 +36,7 @@ def run_seed(seed, count, mix, out_dir):
     if not ok: return seed, False, f'gen: {msg}'
 
     # assemble
-    ok, msg = run(f'{CC} -march=rv32i -mabi=ilp32 -nostdlib -T "{LINK}" -o "{elf}" "{s}"')
+    ok, msg = run(f'{CC} -march=rv32im_zicsr -mabi=ilp32 -nostdlib -T "{LINK}" -o "{elf}" "{s}"')
     if not ok: return seed, False, f'asm: {msg}'
 
     # hex
