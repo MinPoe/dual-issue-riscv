@@ -296,6 +296,21 @@ module core (
   logic [11:0] id_csr_addr;
   assign id_csr = (id_opcode == OP_SYSTEM && id_funct3 != 3'b000);
   assign id_csr_addr = id_insn[31:20];
+
+  // SYSTEM funct3=000 encodings: ecall, ebreak, mret
+  logic id_ecall, id_ebreak, id_mret;
+  assign id_ecall = (id_opcode == OP_SYSTEM && id_funct3 == 3'b000 && id_insn[31:20] == 12'h000);
+  assign id_ebreak = (id_opcode == OP_SYSTEM && id_funct3 == 3'b000 && id_insn[31:20] == 12'h001);
+  assign id_mret = (id_opcode == OP_SYSTEM && id_funct3 == 3'b000 && id_insn[31:20] == 12'h302);
+
+  // illegal instruction: opcode not recognized
+  logic id_illegal;
+  assign id_illegal = !(id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
+                         id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
+                         id_opcode == OP_LOAD || id_opcode == OP_STORE ||
+                         id_opcode == OP_BRANCH || id_opcode == OP_JAL ||
+                         id_opcode == OP_JALR || id_csr ||
+                         id_ecall || id_ebreak || id_mret);
   `ifdef BUG_X0_WRITE
   // bug: missing x0 guard, allows writes to x0
   assign id_rd_we = issue_valid &&
@@ -413,7 +428,7 @@ module core (
   assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
                           id1_alu_only &&
                           !(id_branch || id_jal || id_jalr) &&
-                          !id_csr &&
+                          !id_csr && !id_ecall && !id_ebreak && !id_mret && !id_illegal &&
                           !raw_hazard && !waw_hazard && !load_use_1;
   `endif
 
@@ -578,6 +593,7 @@ module core (
   logic ex_jal;
   logic ex_jalr;
   logic [2:0] ex_funct3;
+  logic ex_ecall, ex_ebreak, ex_mret, ex_illegal;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -591,6 +607,10 @@ module core (
       ex_branch <= 1'b0;
       ex_jal <= 1'b0;
       ex_jalr <= 1'b0;
+      ex_ecall <= 1'b0;
+      ex_ebreak <= 1'b0;
+      ex_mret <= 1'b0;
+      ex_illegal <= 1'b0;
     end
 
     `ifdef BUG_STALL_BUBBLE
@@ -605,6 +625,10 @@ module core (
       ex_branch <= 1'b0;
       ex_jal <= 1'b0;
       ex_jalr <= 1'b0;
+      ex_ecall <= 1'b0;
+      ex_ebreak <= 1'b0;
+      ex_mret <= 1'b0;
+      ex_illegal <= 1'b0;
     end
 
     `else
@@ -624,6 +648,10 @@ module core (
       ex_branch <= 1'b0;
       ex_jal <= 1'b0;
       ex_jalr <= 1'b0;
+      ex_ecall <= 1'b0;
+      ex_ebreak <= 1'b0;
+      ex_mret <= 1'b0;
+      ex_illegal <= 1'b0;
     end
     `endif
 
@@ -651,6 +679,10 @@ module core (
       ex_jal <= id_jal;
       ex_jalr <= id_jalr;
       ex_funct3 <= id_funct3;
+      ex_ecall <= id_ecall;
+      ex_ebreak <= id_ebreak;
+      ex_mret <= id_mret;
+      ex_illegal <= id_illegal;
     end
   end
 
@@ -931,6 +963,21 @@ module core (
       csr_mstatus_mpie <= 1'b0;
     end
 
+    // trap entry: hardware writes mepc, mcause, mstatus
+    else if (ex_trap) begin
+      csr_mepc <= ex_pc;
+      csr_mcause <= ex_trap_cause;
+      csr_mstatus_mpie <= csr_mstatus_mie;
+      csr_mstatus_mie <= 1'b0;
+    end
+
+    // mret: restore mstatus
+    else if (ex_valid && ex_mret) begin
+      csr_mstatus_mie <= csr_mstatus_mpie;
+      csr_mstatus_mpie <= 1'b1;
+    end
+
+    // software CSR write
     else if (ex_csr_we) begin
       case (ex_csr_addr)
         CSR_MTVEC: csr_mtvec <= ex_csr_wdata;
@@ -997,14 +1044,30 @@ module core (
     endcase
   end
 
-  // flush IF and ID when a branch is taken or a jump executes
+  // trap detection: exception in EX
+  logic ex_trap;
+  assign ex_trap = ex_valid && (ex_illegal || ex_ecall || ex_ebreak);
+
+  // mcause value for trap entry
+  logic [31:0] ex_trap_cause;
+  always_comb begin
+    if (ex_illegal)    ex_trap_cause = 32'd2;   // illegal instruction
+    else if (ex_ebreak) ex_trap_cause = 32'd3;   // breakpoint
+    else               ex_trap_cause = 32'd11;  // ecall from M-mode
+  end
+
+  // flush IF and ID on branch/jump, trap, or mret
   logic flush;
+  logic branch_flush;
   logic [31:0] ex_target;
 
-  assign flush = ex_valid && ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr);
+  assign branch_flush = ex_valid && ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr);
+  assign flush = branch_flush || ex_trap || (ex_valid && ex_mret);
 
   // branch/JAL target = pc + imm, JALR target = (rs1 + imm) & ~1
-  assign ex_target = ex_jalr ? (ex_alu_result & 32'hFFFF_FFFE) :
+  assign ex_target = ex_trap ? csr_mtvec :
+                     ex_mret ? csr_mepc :
+                     ex_jalr ? (ex_alu_result & 32'hFFFF_FFFE) :
                      (ex_pc + ex_imm);
 
   // JAL/JALR write pc+4 to rd
