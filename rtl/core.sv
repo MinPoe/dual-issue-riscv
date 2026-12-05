@@ -58,7 +58,13 @@ module core (
   localparam logic [6:0] OP_JALR = 7'b1100111;
   localparam logic [6:0] OP_SYSTEM = 7'b1110011;
 
-  // CSR addresses (Zicsr subset: performance counters only)
+  // CSR addresses - writable trap registers
+  localparam logic [11:0] CSR_MSTATUS   = 12'h300;
+  localparam logic [11:0] CSR_MTVEC     = 12'h305;
+  localparam logic [11:0] CSR_MEPC      = 12'h341;
+  localparam logic [11:0] CSR_MCAUSE    = 12'h342;
+
+  // CSR addresses - read-only performance counters
   localparam logic [11:0] CSR_MCYCLE     = 12'hB00;
   localparam logic [11:0] CSR_MINSTRET   = 12'hB02;
   localparam logic [11:0] CSR_MHPMCNT3   = 12'hB03;  // load_use
@@ -861,14 +867,29 @@ module core (
   assign div_stall = div_busy || div_start;
 
 
-  /* lane 0 EX: CSR read */
-  // snapshot counter value for rd; CSR writes are read-only (counters)
+  /* lane 0 EX: CSR read/write */
   // funct3[1:0]: 01=CSRRW, 10=CSRRS, 11=CSRRC; funct3[2]: immediate form
+  // writable: mstatus, mtvec, mepc, mcause
+  // read-only: counters (writes ignored)
+
+  // writable trap CSRs
+  logic [31:0] csr_mtvec;
+  logic [31:0] csr_mepc;
+  logic [31:0] csr_mcause;
+  logic csr_mstatus_mie;   // bit 3
+  logic csr_mstatus_mpie;  // bit 7
+
+  // mstatus read value: MIE at bit 3, MPIE at bit 7, MPP=2'b11 at bits 12:11
+  wire [31:0] csr_mstatus = {19'd0, 2'b11, 3'd0, csr_mstatus_mpie, 3'd0, csr_mstatus_mie, 3'd0};
 
   logic [31:0] ex_csr_rdata;
 
   always_comb begin
     case (ex_csr_addr)
+      CSR_MSTATUS:   ex_csr_rdata = csr_mstatus;
+      CSR_MTVEC:     ex_csr_rdata = csr_mtvec;
+      CSR_MEPC:      ex_csr_rdata = csr_mepc;
+      CSR_MCAUSE:    ex_csr_rdata = csr_mcause;
       CSR_MCYCLE:    ex_csr_rdata = cnt_cycle;
       CSR_MINSTRET:  ex_csr_rdata = cnt_instret;
       CSR_MHPMCNT3:  ex_csr_rdata = cnt_load_use;
@@ -881,6 +902,47 @@ module core (
       CSR_MINSTRETH: ex_csr_rdata = 32'd0;
       default:       ex_csr_rdata = 32'd0;
     endcase
+  end
+
+  // CSR write value: rs1 or zero-extended imm[4:0] depending on funct3[2]
+  logic [31:0] ex_csr_wsrc;
+  assign ex_csr_wsrc = ex_funct3[2] ? {27'd0, ex_rs1_addr} : ex_rs1_data;
+
+  // new value after read-modify-write
+  logic [31:0] ex_csr_wdata;
+  always_comb begin
+    case (ex_funct3[1:0])
+      2'b01:   ex_csr_wdata = ex_csr_wsrc;                    // CSRRW
+      2'b10:   ex_csr_wdata = ex_csr_rdata | ex_csr_wsrc;     // CSRRS
+      2'b11:   ex_csr_wdata = ex_csr_rdata & ~ex_csr_wsrc;    // CSRRC
+      default: ex_csr_wdata = ex_csr_rdata;
+    endcase
+  end
+
+  // CSR write enable: valid CSR in EX, not flushed
+  wire ex_csr_we = ex_valid && ex_csr && !flush;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      csr_mtvec <= 32'd0;
+      csr_mepc <= 32'd0;
+      csr_mcause <= 32'd0;
+      csr_mstatus_mie <= 1'b0;
+      csr_mstatus_mpie <= 1'b0;
+    end
+
+    else if (ex_csr_we) begin
+      case (ex_csr_addr)
+        CSR_MTVEC: csr_mtvec <= ex_csr_wdata;
+        CSR_MEPC: csr_mepc <= {ex_csr_wdata[31:2], 2'b00};  // 4-byte aligned
+        CSR_MCAUSE: csr_mcause <= ex_csr_wdata;
+        CSR_MSTATUS: begin
+          csr_mstatus_mie <= ex_csr_wdata[3];
+          csr_mstatus_mpie <= ex_csr_wdata[7];
+        end
+        default: ;  // counter writes ignored
+      endcase
+    end
   end
 
   // combined EX result for forwarding and writeback
