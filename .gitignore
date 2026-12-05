@@ -3,6 +3,7 @@
 *.log
 *.trace
 tests/rand/
+tests/riscv-tests/build/
 __pycache__/
 obj_dir/
 

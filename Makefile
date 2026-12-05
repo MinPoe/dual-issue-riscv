@@ -22,7 +22,7 @@ ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
 TESTS = alu loadstore branch dual mul div csr trap misalign
 
-.PHONY: all clean sim-build lint check-all regress
+.PHONY: all clean sim-build lint check-all regress riscv-tests
 
 all: $(ASM_ELFS)
 
@@ -62,6 +62,10 @@ rtl-%: tests/asm/%.hex sim-build
 # lockstep compare: make check-alu
 check-%: tests/asm/%.rtl.trace tests/asm/%.spike.log
 	python3 scripts/lockstep.py $^
+
+# official riscv-tests (rv32ui + rv32um)
+riscv-tests: sim-build
+	python3 scripts/run_riscv_tests.py -j 4
 
 # 100-seed random regression
 regress: sim-build

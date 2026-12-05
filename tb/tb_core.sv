@@ -95,7 +95,7 @@ module tb_core;
     if (!$value$plusargs("trace=%s", trace_file))
       trace_file = "rtl.trace";
 
-    // load flat then split into even/odd banks
+    // load flat then split into even/odd banks, also init dmem
     begin
       logic [31:0] imem_flat [0:8191];
       $readmemh(hex_file, imem_flat);
@@ -103,6 +103,8 @@ module tb_core;
         imem_even[i] = imem_flat[2*i];
         imem_odd[i] = imem_flat[2*i + 1];
       end
+      for (int i = 0; i < 8192; i++)
+        dmem[i] = imem_flat[i];
     end
     trace_fd = $fopen(trace_file, "w");
 
@@ -121,7 +123,7 @@ module tb_core;
           retire_mem_addr, retire_mem_data);
 
         if (retire_mem_addr == TOHOST) begin
-          $display("tohost written at cycle %0d", cycle);
+          $display("tohost = %0d (cycle %0d)", retire_mem_data, cycle);
           break;
         end
       end
