@@ -9,10 +9,10 @@ CC = $(PREFIX)gcc
 OBJDUMP = $(PREFIX)objdump
 OBJCOPY = $(PREFIX)objcopy
 
-ARCH = -march=rv32im -mabi=ilp32
+ARCH = -march=rv32im_zicsr -mabi=ilp32
 LDFLAGS = -nostdlib -T tests/link.ld
 
-SPIKE = spike --isa=rv32im -m0x80000000:0x20000
+SPIKE = spike --isa=rv32im_zicsr -m0x80000000:0x20000
 
 # verilator
 VFLAGS = --binary --timing --assert -Irtl --Mdir /tmp/dual-issue-build
@@ -20,7 +20,7 @@ SIM = /tmp/dual-issue-build/sim_core
 
 ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
-TESTS = alu loadstore branch dual mul div
+TESTS = alu loadstore branch dual mul div csr
 
 .PHONY: all clean sim-build lint check-all regress
 

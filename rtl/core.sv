@@ -1,4 +1,4 @@
-// dual-issue RISC-V pipeline (RV32I)
+// dual-issue RISC-V pipeline (RV32IM + minimal Zicsr)
 // IF → ID → EX → MEM → WB, two lanes
 // lane 0: all ops; lane 1: ALU-only (R, I, LUI, AUIPC)
 // banked instruction memory (even/odd word) for dual-issue fetch
@@ -56,6 +56,20 @@ module core (
   localparam logic [6:0] OP_BRANCH = 7'b1100011;
   localparam logic [6:0] OP_JAL = 7'b1101111;
   localparam logic [6:0] OP_JALR = 7'b1100111;
+  localparam logic [6:0] OP_SYSTEM = 7'b1110011;
+
+  // CSR addresses (Zicsr subset: performance counters only)
+  localparam logic [11:0] CSR_MCYCLE     = 12'hB00;
+  localparam logic [11:0] CSR_MINSTRET   = 12'hB02;
+  localparam logic [11:0] CSR_MHPMCNT3   = 12'hB03;  // load_use
+  localparam logic [11:0] CSR_MHPMCNT4   = 12'hB04;  // flush
+  localparam logic [11:0] CSR_MHPMCNT5   = 12'hB05;  // fetch_empty
+  localparam logic [11:0] CSR_MHPMCNT6   = 12'hB06;  // dual
+  localparam logic [11:0] CSR_MHPMCNT7   = 12'hB07;  // pair_hazard
+  localparam logic [11:0] CSR_MHPMCNT8   = 12'hB08;  // div_stall
+  localparam logic [11:0] CSR_MCYCLEH    = 12'hB80;
+  localparam logic [11:0] CSR_MINSTRETH  = 12'hB82;
+  // high halves of hpmcounters return 0 (32-bit counters)
 
   typedef enum logic [3:0] {
     ALU_ADD, ALU_SUB, ALU_AND, ALU_OR, ALU_XOR,
@@ -270,19 +284,27 @@ module core (
   assign id_branch = (id_opcode == OP_BRANCH);
   assign id_jal = (id_opcode == OP_JAL);
   assign id_jalr = (id_opcode == OP_JALR);
+
+  // CSR decode: CSRRW/CSRRS/CSRRC and immediate variants
+  logic id_csr;
+  logic [11:0] id_csr_addr;
+  assign id_csr = (id_opcode == OP_SYSTEM && id_funct3 != 3'b000);
+  assign id_csr_addr = id_insn[31:20];
   `ifdef BUG_X0_WRITE
   // bug: missing x0 guard, allows writes to x0
   assign id_rd_we = issue_valid &&
                     (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
                      id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
                      id_opcode == OP_LOAD ||
-                     id_opcode == OP_JAL || id_opcode == OP_JALR);
+                     id_opcode == OP_JAL || id_opcode == OP_JALR ||
+                     id_csr);
   `else
   assign id_rd_we = issue_valid && id_rd_addr != 5'd0 &&
                     (id_opcode == OP_ALU_R || id_opcode == OP_ALU_I ||
                      id_opcode == OP_LUI || id_opcode == OP_AUIPC ||
                      id_opcode == OP_LOAD ||
-                     id_opcode == OP_JAL || id_opcode == OP_JALR);
+                     id_opcode == OP_JAL || id_opcode == OP_JALR ||
+                     id_csr);
   `endif
 
 
@@ -385,6 +407,7 @@ module core (
   assign can_dual_issue = issue_valid && !stall && (fb_count > 3'd1) &&
                           id1_alu_only &&
                           !(id_branch || id_jal || id_jalr) &&
+                          !id_csr &&
                           !raw_hazard && !waw_hazard && !load_use_1;
   `endif
 
@@ -539,6 +562,8 @@ module core (
   logic ex_use_pc;
   logic [4:0] ex_rd_addr;
   logic ex_rd_we;
+  logic ex_csr;
+  logic [11:0] ex_csr_addr;
   logic ex_mul;
   logic ex_div;
   logic ex_load;
@@ -552,6 +577,7 @@ module core (
     if (!rst_n) begin
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_csr <= 1'b0;
       ex_mul <= 1'b0;
       ex_div <= 1'b0;
       ex_load <= 1'b0;
@@ -565,6 +591,7 @@ module core (
     // bug: stall bubble doesn't clear rd_we, so stalled insn writes garbage
     else if (stall || flush) begin
       ex_valid <= 1'b0;
+      ex_csr <= 1'b0;
       ex_mul <= 1'b0;
       ex_div <= 1'b0;
       ex_load <= 1'b0;
@@ -583,6 +610,7 @@ module core (
       // insert bubble
       ex_valid <= 1'b0;
       ex_rd_we <= 1'b0;
+      ex_csr <= 1'b0;
       ex_mul <= 1'b0;
       ex_div <= 1'b0;
       ex_load <= 1'b0;
@@ -607,6 +635,8 @@ module core (
       ex_use_pc <= id_use_pc;
       ex_rd_addr <= id_rd_addr;
       ex_rd_we <= id_rd_we;
+      ex_csr <= id_csr;
+      ex_csr_addr <= id_csr_addr;
       ex_mul <= id_mul;
       ex_div <= id_div;
       ex_load <= id_load;
@@ -830,9 +860,33 @@ module core (
 
   assign div_stall = div_busy || div_start;
 
+
+  /* lane 0 EX: CSR read */
+  // snapshot counter value for rd; CSR writes are read-only (counters)
+  // funct3[1:0]: 01=CSRRW, 10=CSRRS, 11=CSRRC; funct3[2]: immediate form
+
+  logic [31:0] ex_csr_rdata;
+
+  always_comb begin
+    case (ex_csr_addr)
+      CSR_MCYCLE:    ex_csr_rdata = cnt_cycle;
+      CSR_MINSTRET:  ex_csr_rdata = cnt_instret;
+      CSR_MHPMCNT3:  ex_csr_rdata = cnt_load_use;
+      CSR_MHPMCNT4:  ex_csr_rdata = cnt_flush;
+      CSR_MHPMCNT5:  ex_csr_rdata = cnt_fetch_empty;
+      CSR_MHPMCNT6:  ex_csr_rdata = cnt_dual;
+      CSR_MHPMCNT7:  ex_csr_rdata = cnt_pair_hazard;
+      CSR_MHPMCNT8:  ex_csr_rdata = cnt_div_stall;
+      CSR_MCYCLEH:   ex_csr_rdata = 32'd0;
+      CSR_MINSTRETH: ex_csr_rdata = 32'd0;
+      default:       ex_csr_rdata = 32'd0;
+    endcase
+  end
+
   // combined EX result for forwarding and writeback
   logic [31:0] ex_result;
-  assign ex_result = ex_div ? div_result :
+  assign ex_result = ex_csr ? ex_csr_rdata :
+                     ex_div ? div_result :
                      ex_mul ? ex_mul_result : ex_alu_result;
 
 

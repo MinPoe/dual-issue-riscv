@@ -25,12 +25,20 @@ def parse_rtl(lines):
     return trace
 
 
+def is_csr(insn):
+    """CSR instructions: opcode=1110011, funct3!=0."""
+    return (insn & 0x7F) == 0x73 and ((insn >> 12) & 0x7) != 0
+
+
 def compare(rtl_trace, spike_trace):
     """Compare traces entry by entry. Return (pass, fail_index, detail)."""
     n = min(len(rtl_trace), len(spike_trace))
     for i in range(n):
         r, s = rtl_trace[i], spike_trace[i]
         for j, name in enumerate(FIELDS):
+            # counter CSR reads differ by design - skip rd_data comparison
+            if name == 'rd_data' and is_csr(r[1]):
+                continue
             if r[j] != s[j]:
                 return False, i, name
     if len(rtl_trace) != len(spike_trace):
