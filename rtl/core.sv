@@ -1111,7 +1111,7 @@ module core (
     end
 
     else begin
-      mem_valid <= ex_valid;
+      mem_valid <= ex_valid && !ex_trap;  // trapping insns don't retire
       mem_pc <= ex_pc;
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
