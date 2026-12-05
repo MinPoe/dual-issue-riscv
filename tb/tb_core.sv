@@ -21,14 +21,51 @@ module tb_core;
   logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
   logic [3:0] dmem_we;
 
-  // combinational read so MEM stage gets data in the same cycle
-  assign dmem_rdata = dmem[dmem_addr[14:2]];
+
+  /* MMIO address decode */
+
+  // 0x9000_xxxx = MMIO region
+  wire mmio_sel = (dmem_addr[31:16] == 16'h9000);
+  wire [3:0] dmem_we_mem = mmio_sel ? 4'b0000 : dmem_we;
+
+  // UART TX (small divider for fast simulation)
+  logic uart_tx_pin;
+  logic uart_ready;
+  wire uart_wr = mmio_sel && (dmem_addr[3:2] == 2'd0) && (|dmem_we);
+
+  uart_tx #(.CLKS_PER_BIT(4)) u_uart (
+    .clk(clk),
+    .rst_n(rst_n),
+    .wr_en(uart_wr),
+    .wr_data(dmem_wdata[7:0]),
+    .ready(uart_ready),
+    .tx(uart_tx_pin)
+  );
+
+  // MMIO read mux
+  // 0x9000_0000: UART TX data (write-only)
+  // 0x9000_0004: UART TX status (bit 0 = ready)
+  logic [31:0] mmio_rdata;
+  always_comb begin
+    case (dmem_addr[3:2])
+      2'd1:    mmio_rdata = {31'd0, uart_ready};  // status
+      default: mmio_rdata = 32'd0;
+    endcase
+  end
+
+  assign dmem_rdata = mmio_sel ? mmio_rdata : dmem[dmem_addr[14:2]];
 
   always_ff @(posedge clk) begin
-    if (dmem_we[0]) dmem[dmem_addr[14:2]][7:0] <= dmem_wdata[7:0];
-    if (dmem_we[1]) dmem[dmem_addr[14:2]][15:8] <= dmem_wdata[15:8];
-    if (dmem_we[2]) dmem[dmem_addr[14:2]][23:16] <= dmem_wdata[23:16];
-    if (dmem_we[3]) dmem[dmem_addr[14:2]][31:24] <= dmem_wdata[31:24];
+    if (dmem_we_mem[0]) dmem[dmem_addr[14:2]][7:0] <= dmem_wdata[7:0];
+    if (dmem_we_mem[1]) dmem[dmem_addr[14:2]][15:8] <= dmem_wdata[15:8];
+    if (dmem_we_mem[2]) dmem[dmem_addr[14:2]][23:16] <= dmem_wdata[23:16];
+    if (dmem_we_mem[3]) dmem[dmem_addr[14:2]][31:24] <= dmem_wdata[31:24];
+  end
+
+  // log UART writes to stdout
+  always @(posedge clk) begin
+    if (uart_wr && rst_n)
+      $write("%c", dmem_wdata[7:0]);
   end
 
   // lane 0 retire trace

@@ -35,7 +35,7 @@ check-all:
 	@echo "all tests passed"
 
 lint:
-	verilator --lint-only --assert -Irtl rtl/core.sv rtl/regfile.sv tb/sva_core.sv
+	verilator --lint-only --assert -Irtl rtl/core.sv rtl/regfile.sv rtl/uart_tx.sv tb/sva_core.sv
 
 tests/asm/%.elf: tests/asm/%.S tests/link.ld
 	$(CC) $(ARCH) $(LDFLAGS) -o $@ $<
@@ -47,7 +47,7 @@ tests/asm/%.hex: tests/asm/%.elf
 
 # build verilator sim
 sim-build:
-	verilator $(VFLAGS) tb/tb_core.sv tb/sva_core.sv rtl/core.sv rtl/regfile.sv -o sim_core
+	verilator $(VFLAGS) tb/tb_core.sv tb/sva_core.sv rtl/core.sv rtl/regfile.sv rtl/uart_tx.sv -o sim_core
 
 # run a single test on spike: make spike-alu
 spike-%: tests/asm/%.elf
