@@ -1044,16 +1044,35 @@ module core (
     endcase
   end
 
+  // misaligned load/store detection
+  // funct3[1:0]: 00=byte, 01=half, 10=word
+  logic ex_misalign;
+  always_comb begin
+    if (ex_load || ex_store) begin
+      case (ex_funct3[1:0])
+        2'b10:   ex_misalign = |ex_alu_result[1:0];  // word: 4-byte aligned
+        2'b01:   ex_misalign = ex_alu_result[0];      // half: 2-byte aligned
+        default: ex_misalign = 1'b0;                   // byte: always ok
+      endcase
+    end
+
+    else begin
+      ex_misalign = 1'b0;
+    end
+  end
+
   // trap detection: exception in EX
   logic ex_trap;
-  assign ex_trap = ex_valid && (ex_illegal || ex_ecall || ex_ebreak);
+  assign ex_trap = ex_valid && (ex_illegal || ex_ecall || ex_ebreak || ex_misalign);
 
   // mcause value for trap entry
   logic [31:0] ex_trap_cause;
   always_comb begin
-    if (ex_illegal)    ex_trap_cause = 32'd2;   // illegal instruction
-    else if (ex_ebreak) ex_trap_cause = 32'd3;   // breakpoint
-    else               ex_trap_cause = 32'd11;  // ecall from M-mode
+    if (ex_illegal) ex_trap_cause = 32'd2;                    // illegal instruction
+    else if (ex_ebreak) ex_trap_cause = 32'd3;               // breakpoint
+    else if (ex_misalign && ex_load) ex_trap_cause = 32'd4;  // load address misaligned
+    else if (ex_misalign && ex_store) ex_trap_cause = 32'd6; // store address misaligned
+    else ex_trap_cause = 32'd11;                              // ecall from M-mode
   end
 
   // flush IF and ID on branch/jump, trap, or mret
@@ -1115,10 +1134,10 @@ module core (
       mem_pc <= ex_pc;
       mem_insn <= ex_insn;
       mem_rd_addr <= ex_rd_addr;
-      mem_rd_we <= ex_rd_we;
+      mem_rd_we <= ex_rd_we && !ex_trap;
       mem_alu_result <= (ex_jal || ex_jalr) ? ex_link_pc : ex_result;
-      mem_load <= ex_load;
-      mem_store <= ex_store;
+      mem_load <= ex_load && !ex_trap;
+      mem_store <= ex_store && !ex_trap;
       mem_funct3 <= ex_funct3;
       mem_addr <= ex_alu_result;
       mem_store_data <= ex_rs2_data;
@@ -1149,11 +1168,11 @@ module core (
     end
 
     else begin
-      mem1_valid <= ex1_valid;
+      mem1_valid <= ex1_valid && !ex_trap;  // lane 0 trap kills lane 1 too
       mem1_pc <= ex1_pc;
       mem1_insn <= ex1_insn;
       mem1_rd_addr <= ex1_rd_addr;
-      mem1_rd_we <= ex1_rd_we;
+      mem1_rd_we <= ex1_rd_we && !ex_trap;
       mem1_alu_result <= ex1_alu_result;
     end
   end
