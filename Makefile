@@ -35,7 +35,7 @@ check-all:
 	@echo "all tests passed"
 
 lint:
-	verilator --lint-only --assert -Irtl rtl/core.sv rtl/regfile.sv rtl/uart_tx.sv tb/sva_core.sv
+	verilator --lint-only --assert --top-module core -Irtl rtl/core.sv rtl/regfile.sv rtl/uart_tx.sv tb/sva_core.sv
 
 tests/asm/%.elf: tests/asm/%.S tests/link.ld
 	$(CC) $(ARCH) $(LDFLAGS) -o $@ $<
