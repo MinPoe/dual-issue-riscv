@@ -3,21 +3,25 @@
 
 module tb_core;
 
+  // memory size: 2^ABITS words per bank (total 4MB imem, 4MB dmem)
+  localparam ABITS = 19;
+  localparam MEM_WORDS = 1 << ABITS;
+
   logic clk = 1'b0;
   logic rst_n = 1'b0;
 
   // instruction memory (banked even/odd for dual-issue fetch)
-  logic [31:0] imem_even [0:4095];
-  logic [31:0] imem_odd  [0:4095];
+  logic [31:0] imem_even [0:MEM_WORDS-1];
+  logic [31:0] imem_odd  [0:MEM_WORDS-1];
   logic [31:0] imem_addr, imem_rdata_lo, imem_rdata_hi;
 
   always_ff @(posedge clk) begin
-    imem_rdata_lo <= imem_even[imem_addr[14:3]];
-    imem_rdata_hi <= imem_odd[imem_addr[14:3]];
+    imem_rdata_lo <= imem_even[imem_addr[ABITS+2:3]];
+    imem_rdata_hi <= imem_odd[imem_addr[ABITS+2:3]];
   end
 
   // data memory
-  logic [31:0] dmem [0:8191];
+  logic [31:0] dmem [0:2*MEM_WORDS-1];
   logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
   logic [3:0] dmem_we;
 
@@ -53,13 +57,13 @@ module tb_core;
     endcase
   end
 
-  assign dmem_rdata = mmio_sel ? mmio_rdata : dmem[dmem_addr[14:2]];
+  assign dmem_rdata = mmio_sel ? mmio_rdata : dmem[dmem_addr[ABITS+2:2]];
 
   always_ff @(posedge clk) begin
-    if (dmem_we_mem[0]) dmem[dmem_addr[14:2]][7:0] <= dmem_wdata[7:0];
-    if (dmem_we_mem[1]) dmem[dmem_addr[14:2]][15:8] <= dmem_wdata[15:8];
-    if (dmem_we_mem[2]) dmem[dmem_addr[14:2]][23:16] <= dmem_wdata[23:16];
-    if (dmem_we_mem[3]) dmem[dmem_addr[14:2]][31:24] <= dmem_wdata[31:24];
+    if (dmem_we_mem[0]) dmem[dmem_addr[ABITS+2:2]][7:0] <= dmem_wdata[7:0];
+    if (dmem_we_mem[1]) dmem[dmem_addr[ABITS+2:2]][15:8] <= dmem_wdata[15:8];
+    if (dmem_we_mem[2]) dmem[dmem_addr[ABITS+2:2]][23:16] <= dmem_wdata[23:16];
+    if (dmem_we_mem[3]) dmem[dmem_addr[ABITS+2:2]][31:24] <= dmem_wdata[31:24];
   end
 
   // log UART writes to stdout
@@ -116,12 +120,12 @@ module tb_core;
     .cnt_div_stall(cnt_div_stall)
   );
 
-  localparam TOHOST = 32'h8001_0000;
-
   always #5 clk = ~clk;
 
   integer trace_fd;
   integer cycle;
+  integer max_cycles;
+  logic [31:0] tohost_addr;
 
   initial begin
     string hex_file, trace_file;
@@ -132,15 +136,21 @@ module tb_core;
     if (!$value$plusargs("trace=%s", trace_file))
       trace_file = "rtl.trace";
 
+    if (!$value$plusargs("max_cycles=%d", max_cycles))
+      max_cycles = 100000;
+
+    if (!$value$plusargs("tohost=%h", tohost_addr))
+      tohost_addr = 32'h8001_0000;
+
     // load flat then split into even/odd banks, also init dmem
     begin
-      logic [31:0] imem_flat [0:8191];
+      logic [31:0] imem_flat [0:2*MEM_WORDS-1];
       $readmemh(hex_file, imem_flat);
-      for (int i = 0; i < 4096; i++) begin
+      for (int i = 0; i < MEM_WORDS; i++) begin
         imem_even[i] = imem_flat[2*i];
         imem_odd[i] = imem_flat[2*i + 1];
       end
-      for (int i = 0; i < 8192; i++)
+      for (int i = 0; i < 2*MEM_WORDS; i++)
         dmem[i] = imem_flat[i];
     end
     trace_fd = $fopen(trace_file, "w");
@@ -150,7 +160,7 @@ module tb_core;
     @(posedge clk);
     rst_n = 1'b1;
 
-    for (cycle = 0; cycle < 100000; cycle = cycle + 1) begin
+    for (cycle = 0; cycle < max_cycles; cycle = cycle + 1) begin
       @(posedge clk);
 
       // lane 0 retires first
@@ -159,7 +169,7 @@ module tb_core;
           retire_pc, retire_insn, retire_rd, retire_rd_data,
           retire_mem_addr, retire_mem_data);
 
-        if (retire_mem_addr == TOHOST) begin
+        if (retire_mem_addr == tohost_addr) begin
           $display("tohost = %0d (cycle %0d)", retire_mem_data, cycle);
           break;
         end
@@ -173,8 +183,22 @@ module tb_core;
       end
     end
 
-    if (cycle == 100000)
-      $display("TIMEOUT: no tohost write after %0d cycles", cycle);
+    if (cycle == max_cycles)
+      $display("TIMEOUT: no tohost write after %0d cycles", max_cycles);
+
+    // optional signature dump (pass +sig=file +sig_start=addr +sig_end=addr)
+    begin
+      string sig_file;
+      int sig_start, sig_end, sig_fd;
+      if ($value$plusargs("sig=%s", sig_file) &&
+          $value$plusargs("sig_start=%h", sig_start) &&
+          $value$plusargs("sig_end=%h", sig_end)) begin
+        sig_fd = $fopen(sig_file, "w");
+        for (int addr = sig_start; addr < sig_end; addr = addr + 4)
+          $fwrite(sig_fd, "%08x\n", dmem[addr[ABITS+2:2]]);
+        $fclose(sig_fd);
+      end
+    end
 
     // counter summary
     $display("--- counters ---");

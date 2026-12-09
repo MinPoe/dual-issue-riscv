@@ -1,5 +1,5 @@
 # directed trap test: ecall, ebreak, illegal instruction, mret
-# exercises trap entry (mepc, mcause, mstatus) and return
+# exercises trap entry (mepc, mcause, mtval, mstatus) and return
 
 .section .text
 .globl _start
@@ -15,23 +15,43 @@ _start:
   ecall                   # trap: mcause=11, mepc=this PC
   # returns here after mret; x10 set to 1 by handler
 
+  # mtval should be 0 after ecall
+  csrr x20, mtval
+  bne x20, x0, fail
+
   # --- test 2: ebreak ---
   addi x11, x0, 0
+ebreak_pc:
   ebreak                  # trap: mcause=3, mepc=this PC
   # x11 set to 1 by handler
+
+  # mtval should be PC of ebreak instruction
+  csrr x21, mtval
+  la x22, ebreak_pc
+  bne x21, x22, fail
 
   # --- test 3: illegal instruction ---
   addi x12, x0, 0
   .word 0x00000000        # all-zeros is illegal
   # x12 set to 1 by handler
+  # mtval for illegal: spike writes 0, our core writes the encoding
+  # lockstep skips CSR rd_data so this is fine - don't check exact value
 
   # --- verify: x10, x11, x12 should all be 1 ---
   add x20, x10, x11      # x20 = 2
   add x20, x20, x12      # x20 = 3
+  addi x27, x0, 3
+  bne x20, x27, fail
 
   # end: write 1 to tohost
   lui x30, 0x80010
   addi x31, x0, 1
+  sw x31, 0(x30)
+1: j 1b
+
+fail:
+  lui x30, 0x80010
+  addi x31, x0, 3
   sw x31, 0(x30)
 1: j 1b
 

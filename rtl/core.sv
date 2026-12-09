@@ -58,23 +58,30 @@ module core (
   localparam logic [6:0] OP_JALR = 7'b1100111;
   localparam logic [6:0] OP_SYSTEM = 7'b1110011;
 
+  // CSR addresses - read-only info
+  localparam logic [11:0] CSR_MISA = 12'h301;
+
   // CSR addresses - writable trap registers
-  localparam logic [11:0] CSR_MSTATUS   = 12'h300;
-  localparam logic [11:0] CSR_MTVEC     = 12'h305;
-  localparam logic [11:0] CSR_MEPC      = 12'h341;
-  localparam logic [11:0] CSR_MCAUSE    = 12'h342;
+  localparam logic [11:0] CSR_MSTATUS = 12'h300;
+  localparam logic [11:0] CSR_MIE = 12'h304;
+  localparam logic [11:0] CSR_MTVEC = 12'h305;
+  localparam logic [11:0] CSR_MSCRATCH = 12'h340;
+  localparam logic [11:0] CSR_MEPC = 12'h341;
+  localparam logic [11:0] CSR_MCAUSE = 12'h342;
+  localparam logic [11:0] CSR_MTVAL = 12'h343;
+  localparam logic [11:0] CSR_MIP = 12'h344;
 
   // CSR addresses - read-only performance counters
-  localparam logic [11:0] CSR_MCYCLE     = 12'hB00;
-  localparam logic [11:0] CSR_MINSTRET   = 12'hB02;
-  localparam logic [11:0] CSR_MHPMCNT3   = 12'hB03;  // load_use
-  localparam logic [11:0] CSR_MHPMCNT4   = 12'hB04;  // flush
-  localparam logic [11:0] CSR_MHPMCNT5   = 12'hB05;  // fetch_empty
-  localparam logic [11:0] CSR_MHPMCNT6   = 12'hB06;  // dual
-  localparam logic [11:0] CSR_MHPMCNT7   = 12'hB07;  // pair_hazard
-  localparam logic [11:0] CSR_MHPMCNT8   = 12'hB08;  // div_stall
-  localparam logic [11:0] CSR_MCYCLEH    = 12'hB80;
-  localparam logic [11:0] CSR_MINSTRETH  = 12'hB82;
+  localparam logic [11:0] CSR_MCYCLE = 12'hB00;
+  localparam logic [11:0] CSR_MINSTRET = 12'hB02;
+  localparam logic [11:0] CSR_MHPMCNT3 = 12'hB03;  // load_use
+  localparam logic [11:0] CSR_MHPMCNT4 = 12'hB04;  // flush
+  localparam logic [11:0] CSR_MHPMCNT5 = 12'hB05;  // fetch_empty
+  localparam logic [11:0] CSR_MHPMCNT6 = 12'hB06;  // dual
+  localparam logic [11:0] CSR_MHPMCNT7 = 12'hB07;  // pair_hazard
+  localparam logic [11:0] CSR_MHPMCNT8 = 12'hB08;  // div_stall
+  localparam logic [11:0] CSR_MCYCLEH = 12'hB80;
+  localparam logic [11:0] CSR_MINSTRETH = 12'hB82;
   // high halves of hpmcounters return 0 (32-bit counters)
 
   typedef enum logic [3:0] {
@@ -906,8 +913,10 @@ module core (
 
   // writable trap CSRs
   logic [31:0] csr_mtvec;
+  logic [31:0] csr_mscratch;
   logic [31:0] csr_mepc;
   logic [31:0] csr_mcause;
+  logic [31:0] csr_mtval;
   logic csr_mstatus_mie;   // bit 3
   logic csr_mstatus_mpie;  // bit 7
 
@@ -918,21 +927,26 @@ module core (
 
   always_comb begin
     case (ex_csr_addr)
-      CSR_MSTATUS:   ex_csr_rdata = csr_mstatus;
-      CSR_MTVEC:     ex_csr_rdata = csr_mtvec;
-      CSR_MEPC:      ex_csr_rdata = csr_mepc;
-      CSR_MCAUSE:    ex_csr_rdata = csr_mcause;
-      CSR_MCYCLE:    ex_csr_rdata = cnt_cycle;
-      CSR_MINSTRET:  ex_csr_rdata = cnt_instret;
-      CSR_MHPMCNT3:  ex_csr_rdata = cnt_load_use;
-      CSR_MHPMCNT4:  ex_csr_rdata = cnt_flush;
-      CSR_MHPMCNT5:  ex_csr_rdata = cnt_fetch_empty;
-      CSR_MHPMCNT6:  ex_csr_rdata = cnt_dual;
-      CSR_MHPMCNT7:  ex_csr_rdata = cnt_pair_hazard;
-      CSR_MHPMCNT8:  ex_csr_rdata = cnt_div_stall;
-      CSR_MCYCLEH:   ex_csr_rdata = 32'd0;
+      CSR_MISA: ex_csr_rdata = 32'h4000_1100;  // RV32IM
+      CSR_MSTATUS: ex_csr_rdata = csr_mstatus;
+      CSR_MIE: ex_csr_rdata = 32'd0;  // no interrupts
+      CSR_MTVEC: ex_csr_rdata = csr_mtvec;
+      CSR_MSCRATCH: ex_csr_rdata = csr_mscratch;
+      CSR_MEPC: ex_csr_rdata = csr_mepc;
+      CSR_MCAUSE: ex_csr_rdata = csr_mcause;
+      CSR_MTVAL: ex_csr_rdata = csr_mtval;
+      CSR_MIP: ex_csr_rdata = 32'd0;  // no interrupts
+      CSR_MCYCLE: ex_csr_rdata = cnt_cycle;
+      CSR_MINSTRET: ex_csr_rdata = cnt_instret;
+      CSR_MHPMCNT3: ex_csr_rdata = cnt_load_use;
+      CSR_MHPMCNT4: ex_csr_rdata = cnt_flush;
+      CSR_MHPMCNT5: ex_csr_rdata = cnt_fetch_empty;
+      CSR_MHPMCNT6: ex_csr_rdata = cnt_dual;
+      CSR_MHPMCNT7: ex_csr_rdata = cnt_pair_hazard;
+      CSR_MHPMCNT8: ex_csr_rdata = cnt_div_stall;
+      CSR_MCYCLEH: ex_csr_rdata = 32'd0;
       CSR_MINSTRETH: ex_csr_rdata = 32'd0;
-      default:       ex_csr_rdata = 32'd0;
+      default: ex_csr_rdata = 32'd0;
     endcase
   end
 
@@ -944,9 +958,9 @@ module core (
   logic [31:0] ex_csr_wdata;
   always_comb begin
     case (ex_funct3[1:0])
-      2'b01:   ex_csr_wdata = ex_csr_wsrc;                    // CSRRW
-      2'b10:   ex_csr_wdata = ex_csr_rdata | ex_csr_wsrc;     // CSRRS
-      2'b11:   ex_csr_wdata = ex_csr_rdata & ~ex_csr_wsrc;    // CSRRC
+      2'b01: ex_csr_wdata = ex_csr_wsrc;  // CSRRW
+      2'b10: ex_csr_wdata = ex_csr_rdata | ex_csr_wsrc;  // CSRRS
+      2'b11: ex_csr_wdata = ex_csr_rdata & ~ex_csr_wsrc;  // CSRRC
       default: ex_csr_wdata = ex_csr_rdata;
     endcase
   end
@@ -957,8 +971,10 @@ module core (
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       csr_mtvec <= 32'd0;
+      csr_mscratch <= 32'd0;
       csr_mepc <= 32'd0;
       csr_mcause <= 32'd0;
+      csr_mtval <= 32'd0;
       csr_mstatus_mie <= 1'b0;
       csr_mstatus_mpie <= 1'b0;
     end
@@ -967,6 +983,13 @@ module core (
     else if (ex_trap) begin
       csr_mepc <= ex_pc;
       csr_mcause <= ex_trap_cause;
+      // mtval: target for branch misalign, faulting addr for load/store
+      // misalign, faulting insn for illegal, PC for ebreak, 0 for ecall
+      if (ex_branch_misalign) csr_mtval <= ex_branch_target;
+      else if (ex_misalign) csr_mtval <= ex_alu_result;
+      else if (ex_illegal) csr_mtval <= ex_insn;
+      else if (ex_ebreak) csr_mtval <= ex_pc;
+      else csr_mtval <= 32'd0;
       csr_mstatus_mpie <= csr_mstatus_mie;
       csr_mstatus_mie <= 1'b0;
     end
@@ -981,8 +1004,10 @@ module core (
     else if (ex_csr_we) begin
       case (ex_csr_addr)
         CSR_MTVEC: csr_mtvec <= ex_csr_wdata;
+        CSR_MSCRATCH: csr_mscratch <= ex_csr_wdata;
         CSR_MEPC: csr_mepc <= {ex_csr_wdata[31:2], 2'b00};  // 4-byte aligned
         CSR_MCAUSE: csr_mcause <= ex_csr_wdata;
+        CSR_MTVAL: csr_mtval <= ex_csr_wdata;
         CSR_MSTATUS: begin
           csr_mstatus_mie <= ex_csr_wdata[3];
           csr_mstatus_mpie <= ex_csr_wdata[7];
@@ -1061,18 +1086,30 @@ module core (
     end
   end
 
+  // branch/JAL target = pc + imm, JALR target = (rs1 + imm) & ~1
+  logic [31:0] ex_branch_target;
+  assign ex_branch_target = ex_jalr ? (ex_alu_result & 32'hFFFF_FFFE) :
+                            (ex_pc + ex_imm);
+
+  // misaligned branch/jump target (bit 1 set, no C extension)
+  logic ex_branch_misalign;
+  assign ex_branch_misalign = ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr)
+                              && ex_branch_target[1];
+
   // trap detection: exception in EX
   logic ex_trap;
-  assign ex_trap = ex_valid && (ex_illegal || ex_ecall || ex_ebreak || ex_misalign);
+  assign ex_trap = ex_valid && (ex_illegal || ex_ecall || ex_ebreak
+                                || ex_misalign || ex_branch_misalign);
 
   // mcause value for trap entry
   logic [31:0] ex_trap_cause;
   always_comb begin
-    if (ex_illegal) ex_trap_cause = 32'd2;                    // illegal instruction
-    else if (ex_ebreak) ex_trap_cause = 32'd3;               // breakpoint
+    if (ex_branch_misalign) ex_trap_cause = 32'd0;  // instruction address misaligned
+    else if (ex_illegal) ex_trap_cause = 32'd2;  // illegal instruction
+    else if (ex_ebreak) ex_trap_cause = 32'd3;  // breakpoint
     else if (ex_misalign && ex_load) ex_trap_cause = 32'd4;  // load address misaligned
-    else if (ex_misalign && ex_store) ex_trap_cause = 32'd6; // store address misaligned
-    else ex_trap_cause = 32'd11;                              // ecall from M-mode
+    else if (ex_misalign && ex_store) ex_trap_cause = 32'd6;  // store address misaligned
+    else ex_trap_cause = 32'd11;  // ecall from M-mode
   end
 
   // flush IF and ID on branch/jump, trap, or mret
@@ -1080,14 +1117,13 @@ module core (
   logic branch_flush;
   logic [31:0] ex_target;
 
-  assign branch_flush = ex_valid && ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr);
+  assign branch_flush = ex_valid && ((ex_branch && ex_branch_taken) || ex_jal || ex_jalr)
+                        && !ex_branch_misalign;
   assign flush = branch_flush || ex_trap || (ex_valid && ex_mret);
 
-  // branch/JAL target = pc + imm, JALR target = (rs1 + imm) & ~1
   assign ex_target = ex_trap ? csr_mtvec :
                      ex_mret ? csr_mepc :
-                     ex_jalr ? (ex_alu_result & 32'hFFFF_FFFE) :
-                     (ex_pc + ex_imm);
+                     ex_branch_target;
 
   // JAL/JALR write pc+4 to rd
   logic [31:0] ex_link_pc;
