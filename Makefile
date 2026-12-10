@@ -22,7 +22,15 @@ ASM_SRCS = $(wildcard tests/asm/*.S)
 ASM_ELFS = $(ASM_SRCS:.S=.elf)
 TESTS = alu loadstore branch dual mul div csr trap misalign
 
-.PHONY: all clean sim-build lint check-all regress riscv-tests
+# coremark
+CM_DIR = tests/coremark
+CM_SRCS = core_main.c core_list_join.c core_matrix.c core_state.c core_util.c core_portme.c ee_printf.c
+CM_OBJS = $(CM_SRCS:%.c=$(CM_DIR)/%.o)
+CM_CFLAGS = $(ARCH) -O2 -ffreestanding -nostdlib -I$(CM_DIR) -DITERATIONS=1 \
+  -DPERFORMANCE_RUN=1 -DTOTAL_DATA_SIZE=2000 -DMAIN_HAS_NOARGC=1 \
+  -DFLAGS_STR=\""-O2 -march=rv32im_zicsr -mabi=ilp32"\"
+
+.PHONY: all clean sim-build lint check-all regress riscv-tests coremark
 
 all: $(ASM_ELFS)
 
@@ -71,6 +79,22 @@ riscv-tests: sim-build
 regress: sim-build
 	python3 scripts/regress.py -n 100 -j 4
 
+# coremark build
+$(CM_DIR)/%.o: $(CM_DIR)/%.c
+	$(CC) $(CM_CFLAGS) -c -o $@ $<
+
+$(CM_DIR)/coremark.elf: $(CM_OBJS) sw/crt0.S sw/link.ld
+	$(CC) $(ARCH) -nostdlib -T sw/link.ld -o $@ sw/crt0.S $(CM_OBJS) -lgcc
+
+$(CM_DIR)/coremark.hex: $(CM_DIR)/coremark.elf
+	$(OBJCOPY) -O verilog --verilog-data-width 4 -j .text -j .text.startup -j .rodata \
+	  --change-addresses=-0x80000000 $< $@
+
+coremark: $(CM_DIR)/coremark.hex sim-build
+	$(SIM) +hex=$< +trace=$(CM_DIR)/coremark.rtl.trace +max_cycles=50000000
+	@echo "wrote $(CM_DIR)/coremark.rtl.trace"
+
 clean:
 	rm -f tests/asm/*.elf tests/asm/*.log tests/asm/*.hex tests/asm/*.trace
+	rm -f $(CM_DIR)/*.o $(CM_DIR)/*.elf $(CM_DIR)/*.hex $(CM_DIR)/*.trace
 	rm -rf /tmp/dual-issue-build

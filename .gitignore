@@ -6,6 +6,7 @@ tests/rand/
 tests/riscv-tests/build/
 __pycache__/
 obj_dir/
+tests/coremark/*.o
 
 # quartus
 quartus/db/
