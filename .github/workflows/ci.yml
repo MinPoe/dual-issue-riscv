@@ -36,3 +36,8 @@ jobs:
         run: |
           export PATH="/opt/spike/bin:$PATH"
           make check-all
+
+      - name: random regression (100 seeds)
+        run: |
+          export PATH="/opt/spike/bin:$PATH"
+          make regress
